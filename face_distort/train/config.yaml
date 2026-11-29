@@ -1,0 +1,51 @@
+# Default training config for the surgery-simulation Flow-U-Net.
+# Override any field from the CLI, e.g.  --size 512 --batch 4 --lr 1e-4
+
+data:
+  root: dataset                 # generator output folder (manifest.csv, x/, gt/, meta/, flow/)
+  size: 256                     # 256 is the recommended default; 512 is allowed
+  flip_p: 0.5
+  color_jitter: 0.2
+  include_identity: true        # keep x≈y identity pairs (~10%)
+  heatmap_sigma: 3.0            # in training-resolution pixels
+
+model:
+  type: flow                    # flow | pixel
+  base_ch: 32                   # 32 is Mac-friendly; 64 is heavier / slightly better
+  depth: 4
+  norm: group
+  max_disp: 40                  # pixels at the TRAINING size (40 at 256 ≈ 80 at 512)
+  refine: true                  # see README: residual restoration head
+  refine_ch: 32
+  landmark_cond: false          # concat landmark heatmaps of x as extra input channels
+  padding_mode: border          # grid_sample padding: border | reflection
+
+train:
+  epochs: 30
+  steps: 0                      # >0: stop after this many optimizer steps (for smoke tests)
+  batch: 8
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  warmup_steps: 200
+  workers: 2
+  amp: auto                     # auto | on | off  (auto = CUDA only)
+  grad_clip: 1.0
+  seed: 0
+  log_every: 20
+  val_every: 500                # 0 = once per epoch
+  vis_every: 200
+  save_every: 2000
+
+loss:
+  l1: 1.0                       # on the final output (refined, if refine is on)
+  l1_warp: 0.25                 # auxiliary L1 on warp(x,d) only when refine is on
+  perc: 0.05                    # VGG16 relu1_2+relu2_2 (or LPIPS if installed, eval only)
+  flow: 0.1                     # L1 vs saved GT flow, in pixels
+  tv: 0.05                      # flow smoothness
+  landmark: 0.05                # ||lm_y + d(lm_y) - lm_x|| in pixels
+  identity: 0.0                 # 1 - cosine; needs facenet-pytorch; off by default
+  face_mask: true               # weight L1 by a soft face mask
+
+out: runs/flow_unet
+resume: null
+device: auto                    # auto | cuda | mps | cpu

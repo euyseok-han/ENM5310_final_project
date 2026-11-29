@@ -1,0 +1,181 @@
+"""Per-GT-image processing: detect -> align -> K distorted variants (+ identity pairs) -> files."""
+import json
+import os
+
+import cv2
+import numpy as np
+
+from . import distortions as D
+from .degrade import apply_degradation, sample_degradation
+from .landmarks import FaceMesh, alignment_matrix, yaw_ratio
+
+INTERP = {"lanczos4": cv2.INTER_LANCZOS4, "cubic": cv2.INTER_CUBIC}
+_MESH = None
+
+
+def init_worker(model_path):
+    global _MESH
+    cv2.setNumThreads(1)
+    _MESH = FaceMesh(model_path)
+
+
+def _imwrite(path, img, fmt):
+    if fmt == "jpg":
+        cv2.imwrite(path, img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    else:
+        cv2.imwrite(path, img, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+
+def _r2(a):
+    return np.round(np.asarray(a, np.float64), 2).tolist()
+
+
+def load_and_align(path, cfg, mesh=None):
+    """Returns dict(crop_ws, crop, lm_y, M, yaw, pad) or ('skip', reason)."""
+    mesh = mesh or _MESH
+    img = cv2.imread(path, cv2.IMREAD_COLOR)
+    if img is None:
+        return "read_error"
+    faces = mesh.detect(img)
+    if len(faces) == 0:
+        return "no_face"
+    if len(faces) > 1:
+        return "multiple_faces"
+    lm = faces[0]
+    size, ss = cfg["size"], cfg["supersample"]
+    W = size * ss
+    M, s = alignment_matrix(lm, W, cfg["eye_dist"], cfg["eye_y"])
+    yr = yaw_ratio(lm)
+    if abs(yr) > cfg["max_yaw"]:
+        return "non_frontal"
+    # pre-shrink with INTER_AREA when strongly downscaling (avoids aliasing), then one affine warp
+    f = min(1.0, 2.0 * s)
+    src = img if f >= 1.0 else cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+    M3 = np.vstack([M, [0, 0, 1]])
+    if f < 1.0:
+        M3 = M3 @ np.linalg.inv(np.diag([f, f, 1.0]))
+    Mw = M3[:2]
+    crop_ws = cv2.warpAffine(src, Mw, (W, W), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    ones = np.full(src.shape[:2], 255, np.uint8)
+    inside = cv2.warpAffine(ones, Mw, (W, W), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    pad = float(1.0 - (inside > 0).mean())
+    if pad > cfg["max_pad"]:
+        return "too_much_padding"
+    crop = crop_ws if ss == 1 else cv2.resize(crop_ws, (size, size), interpolation=cv2.INTER_AREA)
+    faces2 = mesh.detect(crop)
+    if len(faces2) != 1:
+        return "no_face_after_align" if len(faces2) == 0 else "multiple_faces_after_align"
+    return dict(crop_ws=crop_ws, crop=crop, lm_y=faces2[0], M=M, yaw=yr, pad=pad, scale=s)
+
+
+def _resample_jitter(crop_ws, lm_y, cfg, rng):
+    """Option A: tiny smooth random sub-pixel warp (face region only) = same remap/interp as x."""
+    size, ss = cfg["size"], cfg["supersample"]
+    G = cfg["grid"]
+    u = D.jitter_field(rng, lm_y, size, G, cfg["gt_jitter_px"])
+    return D.apply_pull_map(crop_ws, u, size, ss, INTERP[cfg["interp"]])
+
+
+def process_one(job):
+    """job = (gt_index, path, gt_id, identity_id). Returns (rows, skip_or_None)."""
+    gi, path, gt_id, ident = job
+    cfg = _CFG
+    rng = np.random.default_rng([cfg["seed"], gi])
+    al = load_and_align(path, cfg)
+    if isinstance(al, str):
+        return [], (path, al)
+    size, ss, G = cfg["size"], cfg["supersample"], cfg["grid"]
+    interp = INTERP[cfg["interp"]]
+    out, fmt = cfg["out"], cfg["format"]
+    crop_ws, crop, lm_y = al["crop_ws"], al["crop"], al["lm_y"]
+    geom = D.face_geometry(lm_y)
+    sev_fn = D.parse_severity(cfg["severity"])
+
+    # ---- GT image (Option A: resampling-matched GT)
+    if cfg["gt_resample"]:
+        y_img = _resample_jitter(crop_ws, lm_y, cfg, rng)
+    else:
+        y_img = crop
+    ypath = os.path.join("gt", f"{gt_id}.{fmt}")
+    _imwrite(os.path.join(out, ypath), y_img, fmt)
+
+    rows = []
+    base_meta = dict(gt_id=gt_id, identity_id=ident, src_path=path, size=size, supersample=ss,
+                     interp=cfg["interp"], align_matrix=_r2(al["M"]), yaw_ratio=round(al["yaw"], 4),
+                     pad_fraction=round(al["pad"], 4), gt_resampled=bool(cfg["gt_resample"]),
+                     gt_jitter_px=cfg["gt_jitter_px"] if cfg["gt_resample"] else 0.0,
+                     landmarks_y=_r2(lm_y), seed=cfg["seed"], gt_index=gi, y_path=ypath)
+
+    # decide number of identity pairs so that they are ~id_fraction of ALL pairs
+    K = cfg["k"]
+    exp_id = cfg["id_fraction"] * K / max(1e-9, 1 - cfg["id_fraction"]) if cfg["id_fraction"] < 1 else K
+    n_id = int(np.floor(exp_id)) + int(rng.random() < exp_id - np.floor(exp_id))
+    plan = [("distort", k) for k in range(K)] + [("identity", j) for j in range(n_id)]
+
+    for kind, k in plan:
+        sid = f"{gt_id}_{'d' if kind == 'distort' else 'i'}{k:02d}"
+        meta = dict(base_meta, sample_id=sid, kind=kind, k=k)
+        flow_path = ""
+        if kind == "distort":
+            sev = sev_fn(rng)
+            P = D.sample_params(rng, cfg["spec"], sev, cfg["p_scale"],
+                min_active=cfg.get("min_active", 2), max_active=cfg.get("max_active", 6))
+            fscale, dfield, u, resid, jmin = 1.0, None, None, 0.0, 0.0
+            for attempt in range(6):          # shrink field until fold-over free
+                d0 = D.build_field(geom, P, size, G, cfg["fh_factor"]) * fscale
+                jdet = D.jacobian_det(d0, size)
+                if jdet.min() > cfg["min_jac"]:
+                    dfield, jmin = d0, float(jdet.min())
+                    break
+                fscale *= 0.8
+            if dfield is None:
+                return rows, (path, "jacobian_failed")
+            u, resid = D.invert_flow(dfield, size)
+            x_img = D.apply_pull_map(crop_ws, u, size, ss, interp)
+            lm_x = lm_y + D.sample_field(dfield, lm_y, size)
+            mag = np.linalg.norm(dfield, axis=-1)
+            meta.update(params=P, field_scale=round(fscale, 3), jacobian_min=round(jmin, 4),
+                        inverse_residual_px=round(resid, 4), max_disp_px=round(float(mag.max()), 3),
+                        mean_disp_px_in_face=round(float(mag[D.face_mask(lm_y, size, G) > 0.5].mean()), 3))
+        else:
+            dfield = np.zeros((G, G, 2), np.float32)
+            lm_x = lm_y.copy()
+            x_img = _resample_jitter(crop_ws, lm_y, cfg, rng) if cfg["gt_resample"] else y_img.copy()
+            meta.update(params=None)
+        # ---- Option B: input-only degradations
+        if cfg["degrade"]:
+            deg = sample_degradation(rng, cfg["degrade_strength"])
+            x_img = apply_degradation(x_img, deg, rng)
+        else:
+            deg = {}
+        meta["degradation"] = deg
+        meta["landmarks_x"] = _r2(lm_x)
+        xpath = os.path.join("x", f"{sid}.{fmt}")
+        _imwrite(os.path.join(out, xpath), x_img, fmt)
+        if cfg["save_flow"]:
+            fr = cfg["flow_res"]
+            fl = cv2.resize(dfield, (fr, fr), interpolation=cv2.INTER_AREA if fr < G else cv2.INTER_CUBIC)
+            flow_path = os.path.join("flow", f"{sid}.npy")
+            np.save(os.path.join(out, flow_path), fl.astype(np.float16))
+        meta.update(x_path=xpath, flow_path=flow_path)
+        mpath = os.path.join("meta", f"{sid}.json")
+        with open(os.path.join(out, mpath), "w") as f:
+            json.dump(meta, f)
+        rows.append(dict(sample_id=sid, gt_id=gt_id, identity_id=ident, kind=kind, k=k, x_path=xpath,
+                         y_path=ypath, meta_path=mpath, flow_path=flow_path,
+                         active="|".join(meta["params"]["active"]) if meta["params"] else "",
+                         severity=meta["params"]["severity"] if meta["params"] else 0, split=""))
+    return rows, None
+
+
+_CFG = None
+
+
+def set_cfg(cfg):
+    global _CFG
+    _CFG = cfg
+
+
+def init_worker_cfg(model_path, cfg):
+    set_cfg(cfg)
+    init_worker(model_path)

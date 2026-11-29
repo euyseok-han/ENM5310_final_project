@@ -1,0 +1,23 @@
+# Generated datasets
+dataset/
+dataset_*/
+
+# Raw image data (large)
+CelebAMask-HQ/
+celeb_images/
+
+# Training outputs
+runs/
+*.pt
+*.pth
+*.ckpt
+
+# Python / env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# OS
+.DS_Store

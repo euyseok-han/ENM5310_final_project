@@ -1,0 +1,101 @@
+{
+ "gt_id": "Max_Miller_official_portrait_119th_Congr",
+ "identity_id": "Max_Miller_official_portrait_119th_Congr",
+ "src_path": "/workspace/fd_testdata/celeb_test/Max_Miller_official_portrait_119th_Congr.jpg",
+ "size": 512,
+ "supersample": 2,
+ "interp": "lanczos4",
+ "align_matrix": [
+  [
+   1.44,
+   -0.05,
+   -342.98
+  ],
+  [
+   0.05,
+   1.44,
+   -351.9
+  ]
+ ],
+ "yaw_ratio": -0.0537,
+ "pad_fraction": 0.0,
+ "gt_resampled": true,
+ "gt_jitter_px": 0.5,
+ "landmarks_y": [
+  [
+   252.35,
+   333.42
+  ],
+  [
+   250.04,
+   289.37
+  ],
+  [
+   251.2,
+   300.66
+  ],
+  "... 478 points total"
+ ],
+ "seed": 0,
+ "gt_index": 18,
+ "y_path": "gt/Max_Miller_official_portrait_119th_Congr.png",
+ "sample_id": "Max_Miller_official_portrait_119th_Congr_d00",
+ "kind": "distort",
+ "k": 0,
+ "params": {
+  "eye_asym_shift": 0.0,
+  "eye_asym_scale": 0.0,
+  "eye_distance": 0.01827,
+  "eye_size": 0.0,
+  "eye_tilt": 0.0,
+  "eye_tilt_asym": 0.0,
+  "brow_eye_gap": 0.0,
+  "nostril_width": 0.0,
+  "nose_length": 0.0,
+  "nose_tip_width": 0.0,
+  "nose_deviate": 0.0,
+  "midface_length": 0.0,
+  "philtrum_length": 0.0,
+  "mouth_width": 0.0,
+  "lips_thin": 0.0,
+  "jaw_width": 0.02087,
+  "chin_length": -0.04203,
+  "cheek_width": 0.0,
+  "face_asymmetry": 0.0,
+  "forehead_height": 0.0,
+  "forehead_width": 0.0,
+  "eye_asym_side": "right",
+  "eye_tilt_side": "left",
+  "face_asym_side": "left",
+  "nose_deviate_side": "left",
+  "active": [
+   "eye_distance",
+   "chin_length",
+   "jaw_width"
+  ],
+  "severity": 0.8191
+ },
+ "field_scale": 1.0,
+ "jacobian_min": 0.8482,
+ "inverse_residual_px": 0.0105,
+ "max_disp_px": 8.855,
+ "mean_disp_px_in_face": 1.425,
+ "degradation": {},
+ "landmarks_x": [
+  [
+   252.34,
+   333.38
+  ],
+  [
+   250.04,
+   289.37
+  ],
+  [
+   251.2,
+   300.66
+  ],
+  "... 478 points total"
+ ],
+ "x_path": "x/Max_Miller_official_portrait_119th_Congr_d00.png",
+ "flow_path": "flow/Max_Miller_official_portrait_119th_Congr_d00.npy"
+}
