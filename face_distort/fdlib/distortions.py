@@ -15,6 +15,7 @@ Signed modes are kept only when both directions are clearly unattractive deviati
 """
 import cv2
 import numpy as np
+from pathlib import Path
 
 from .landmarks import GROUPS, IDX, forehead_points
 
@@ -22,30 +23,62 @@ from .landmarks import GROUPS, IDX, forehead_points
 # Distances are fractions of face width fw; scale changes are relative (0.10 = 10%).
 #  +y is down, +x is to the viewer's right (subject's left).
 DEFAULT_SPEC = {
-    # --- eyes ---
-    "eye_asym_shift":  dict(p=0.18, sigma=0.018, mode="signed"),  # one eye up/down
-    "eye_asym_scale":  dict(p=0.15, sigma=0.075, mode="signed"),  # one eye size
-    "eye_distance":    dict(p=0.22, sigma=0.032, mode="pos"),     # 미간 넓힘 only
-    "eye_size":        dict(p=0.20, sigma=0.090, mode="neg"),     # both eyes smaller
-    "eye_tilt":        dict(p=0.75, sigma=0.028, mode="pos"),     # outer corners droop (fw)
-    "eye_tilt_asym":   dict(p=0.18, sigma=0.018, mode="pos"),     # extra droop on ONE eye
-    "brow_eye_gap":    dict(p=0.18, sigma=0.020, mode="signed"),  # + = brows up (larger gap)
+    # All default modes are one-sided toward the less-attractive direction.
+    # Gender overrides (jaw / chin / brow) are applied in spec_for_gender().
+    # --- eyes (independent axes) ---
+    "eye_width":       dict(p=0.55, sigma=0.26, mode="neg",
+                            reverse_frac=0.20, reverse_scale=1.0),  # 가로 축소, 20%는 확대 (update7: 뚜렷하게)
+    "eye_opening":     dict(p=0.55, sigma=0.28, mode="neg"),     # 세로/눈꺼풀 틈 축소 (가우시안, update7 강화)
+    "eye_size":        dict(p=0.0,  sigma=0.090, mode="neg"),     # legacy; natural에서는 끔 (width+opening으로 분리)
+    "eye_tilt":        dict(p=0.60, sigma=0.050, mode="pos"),     # 눈꼬리 처짐
+    "eye_tilt_asym":   dict(p=0.55, sigma=0.030, mode="pos"),     # 한쪽만 추가 처짐 (매 샘플)
+    "eye_distance":    dict(p=0.32, sigma=0.028, mode="pos"),     # 미간 벌어짐 (update3)
+    "eye_vertical":    dict(p=0.35, sigma=0.016, mode="pos"),     # 눈 위치 하강
+    "eye_asym_shift":  dict(p=0.55, sigma=0.030, mode="signed"),  # 한쪽 눈 위/아래
+    "eye_asym_scale":  dict(p=0.55, sigma=0.14, mode="neg"),     # 한쪽 눈만 더 작아짐
+    "eye_asym_opening": dict(p=0.55, sigma=0.16, mode="neg"),    # 한쪽 눈꺼풀 틈만 더 좁아짐
+    "brow_eye_gap":    dict(p=0.32, sigma=0.020, mode="neg"),     # default: 눈썹 하강; male override: 상승
+    "brow_tilt":       dict(p=0.35, sigma=0.018, mode="pos"),     # 눈썹 꼬리 처짐
+    "brow_arch":       dict(p=0.22, sigma=0.014, mode="pos"),     # 아치 납작 (중간이 내려감)
     # --- nose / midface / mouth ---
-    "nostril_width":   dict(p=0.75, sigma=0.130, mode="pos"),     # 콧볼/콧구멍 확대
-    "nose_length":     dict(p=0.72, sigma=0.030, mode="pos"),     # 코 길어짐 (tip down)
-    "nose_tip_width":  dict(p=0.18, sigma=0.160, mode="pos"),     # 코끝 넓어짐
-    "nose_deviate":    dict(p=0.18, sigma=0.026, mode="pos"),     # 콧대 휨 (side 랜덤)
-    "midface_length":  dict(p=0.22, sigma=0.028, mode="pos"),     # 눈–입 중안부 길어짐
-    "philtrum_length": dict(p=0.75, sigma=0.022, mode="pos"),     # 인중 길어짐
-    "mouth_width":     dict(p=0.20, sigma=0.110, mode="neg"),     # 입 좁아짐
-    "lips_thin":       dict(p=0.18, sigma=0.180, mode="pos"),     # 입술 얇아짐 (vertical shrink)
-    # --- jaw / cheeks / forehead / asymmetry ---
-    "jaw_width":       dict(p=0.75, sigma=0.045, mode="pos"),     # 턱 넓어짐
-    "chin_length":     dict(p=0.18, sigma=0.032, mode="signed"),  # 긴 턱(+) / 짧은·무턱(-)
-    "cheek_width":     dict(p=0.20, sigma=0.028, mode="pos"),     # 광대 넓어짐
-    "face_asymmetry":  dict(p=0.22, sigma=0.028, mode="pos"),     # 한쪽 광대·턱선 + 입꼬리 처짐
-    "forehead_height": dict(p=0.18, sigma=0.052, mode="pos"),     # 이마 높아짐
-    "forehead_width":  dict(p=0.15, sigma=0.032, mode="pos"),     # 이마 넓어짐
+    "nostril_width":   dict(p=0.70, sigma=0.120, mode="pos"),     # 콧볼 확대
+    "nose_length":     dict(p=0.60, sigma=0.055, mode="pos", tail="heavy"),  # 코 길어짐
+    "nose_tip_width":  dict(p=0.30, sigma=0.140, mode="pos"),     # 코끝 넓어짐
+    "nose_bridge_width": dict(p=0.32, sigma=0.050, mode="pos"),   # 콧대 넓어짐
+    "nose_vertical":   dict(p=0.30, sigma=0.028, mode="pos"),     # 코 전체 하강
+    "nose_deviate":    dict(p=0.55, sigma=0.048, mode="pos"),     # 콧대 휨/S커브
+    "nose_ala_asym":   dict(p=0.55, sigma=0.040, mode="pos"),     # 한쪽 콧볼 더 크거나 높음
+    "midface_length":  dict(p=0.55, sigma=0.048, mode="pos", tail="heavy"),  # 중안부 길어짐
+    "philtrum_length": dict(p=0.60, sigma=0.048, mode="pos", tail="heavy"),  # 인중 길어짐
+    "mouth_width":     dict(p=0.28, sigma=0.100, mode="neg"),     # 입 좁아짐
+    "lips_thin":       dict(p=0.22, sigma=0.160, mode="pos"),     # 입술 전체 얇아짐
+    "upper_lip_thin":  dict(p=0.28, sigma=0.150, mode="pos"),     # 윗입술만
+    "lower_lip_thin":  dict(p=0.26, sigma=0.150, mode="pos"),     # 아랫입술만
+    "mouth_corner_droop": dict(p=0.40, sigma=0.020, mode="pos"),  # 입꼬리 처짐 (fw)
+    "mouth_corner_asym":  dict(p=0.55, sigma=0.018, mode="pos"),  # 한쪽 입꼬리만 더 처짐
+    "mouth_vertical":  dict(p=0.45, sigma=0.018, mode="pos"),     # 입 위치 하강
+    # --- jaw / chin / cheeks / forehead ---
+    "jaw_width":       dict(p=0.70, sigma=0.038, mode="bimodal"), # 너무 넓거나 너무 좁음 (둘 다 못생김)
+    "chin_length":     dict(p=0.45, sigma=0.055, mode="pos", tail="heavy"),  # 턱이 커/길어짐
+    "chin_width":      dict(p=0.40, sigma=0.030, mode="pos"),     # 턱 가로가 커짐
+    "gonial_angle":    dict(p=0.28, sigma=0.024, mode="pos"),     # 각진 턱 (gonion 아래·바깥)
+    "cheek_width":     dict(p=0.18, sigma=0.024, mode="pos"),     # 중안면 넓어짐
+    "cheek_drop":      dict(p=0.28, sigma=0.024, mode="pos"),     # 광대 하강
+    "cheekbone_pointed": dict(p=0.35, sigma=0.022, mode="pos"),   # 뾰족/각진 광대
+    "cheekbone_protrusion": dict(p=0.35, sigma=0.026, mode="pos"),# 돌출 광대 (더 넓은 측면 볼륨)
+    "cheekbone_prominence": dict(p=0.0, sigma=0.026, mode="pos"), # legacy alias → protrusion
+    "cheek_puff":      dict(p=0.50, sigma=0.034, mode="pos"),     # 볼살
+    "lower_face_scale": dict(p=0.55, sigma=0.048, mode="pos", tail="heavy"),  # 하안부 비율 커짐
+    "double_chin":     dict(p=0.40, sigma=0.034, mode="pos", tail="heavy"),  # 대부분 보통, 일부는 심한 이중턱
+    "face_asymmetry":  dict(p=0.40, sigma=0.018, mode="pos"),     # 한쪽 얼굴 살짝
+    "brow_height_asym": dict(p=0.55, sigma=0.022, mode="signed"), # 한쪽 눈썹 높이
+    "chin_shift":      dict(p=0.55, sigma=0.018, mode="signed"), # 턱/턱선 가벼운 횡이동
+    "forehead_height": dict(p=0.25, sigma=0.036, mode="neg"),     # 헤어라인 하강
+    "forehead_width":  dict(p=0.18, sigma=0.028, mode="pos"),
+    "face_width":      dict(p=0.28, sigma=0.020, mode="pos"),     # 얼굴 가로 커짐
+    "face_length":     dict(p=0.28, sigma=0.018, mode="pos"),     # 얼굴 세로 커짐
+    "face_lf_warp":    dict(p=0.20, sigma=0.010, mode="pos"),
+    "ordinary_dev":    dict(p=0.55, sigma=0.40, mode="pos"),
 }
 
 # Previous milder 11-type spec (pre-strength-bump). Use with --spec mild.
@@ -64,58 +97,313 @@ MILD_SPEC = {
 }
 
 # low ≈ previous default (new sigmas are ~1.6–2×; 0.55× recovers the old look)
+# dramatic is a mixed-style range skewed high (×U[1.0, 1.9]), used with more
+# active types per sample (typically 4–8, mean ~6).
 SEVERITY = {"low": 0.55, "mild": 0.55, "medium": 1.0, "high": 1.35}
+SEVERITY_RANGES = {
+    "mixed": (0.65, 1.40),
+    "dramatic": (1.00, 1.90),
+    "natural": (0.85, 1.15),       # all types on; per-type strength is random (most weak)
+    "ugly": (0.90, 1.35),          # same all-on scheme, slightly stronger; still realism-clipped
+}
 
 
 def parse_severity(s):
-    """'low'|'mild'|'medium'|'high'|'mixed'|float -> callable(rng)->multiplier."""
-    if isinstance(s, str) and s == "mixed":
-        return lambda rng: float(rng.uniform(0.65, 1.40))
+    """'low'|'mild'|'medium'|'high'|'mixed'|'dramatic'|'natural'|'ugly'|float -> callable(rng)->multiplier."""
+    if isinstance(s, str) and s in SEVERITY_RANGES:
+        lo, hi = SEVERITY_RANGES[s]
+        return lambda rng, lo=lo, hi=hi: float(rng.uniform(lo, hi))
     v = SEVERITY[s] if isinstance(s, str) and s in SEVERITY else float(s)
-    return lambda rng: v
+    return lambda rng, v=v: v
+
+
+def default_active_range(severity_name):
+    """Recommended (min_active, max_active, peak) for a named severity.
+
+    `natural` / tamed `ugly` apply *all* types (sample_all=True); these counts
+    are unused unless the user overrides with --min-active/--max-active and
+    disables all-on.
+    """
+    if isinstance(severity_name, str) and severity_name in ("natural", "ugly"):
+        # unused when sample_all=True (the default for these presets)
+        return 2, 6, 4
+    if isinstance(severity_name, str) and severity_name == "dramatic":
+        return 4, 8, 6
+    return 2, 6, 4
+
+
+# Hand-designed update3 locks: 콧볼 wider-only, eyes smaller-only.
+UPDATE3_LOCKS = {
+    "nostril_width": "pos",
+    "eye_width": "neg",
+    "eye_opening": "neg",
+    "eye_size": "neg",
+    "eye_asym_scale": "neg",
+}
+
+# Per-type tweaks for the all-on `natural` (and tamed ugly) presets.
+NATURAL_SPEC_TWEAKS = {
+    "face_lf_warp": dict(p=0.0, sigma=0.004),          # off (저주파 랜덤은 기괴함의 원인)
+    "ordinary_dev": dict(sigma=0.22, mode="pos"),
+    "eye_size": dict(p=0.0),                           # width/opening으로 분리
+    "cheekbone_prominence": dict(p=0.0),               # pointed + protrusion으로 분리
+    # update7: do NOT shrink eye/asym/nose_deviate here — those axes were
+    # nearly invisible at sigma_scale=0.30 because of these reductions.
+}
+
+
+def spec_for_preset(severity_name, spec):
+    """Copy of spec with natural/ugly all-on tweaks applied."""
+    out = {k: dict(v) for k, v in spec.items()}
+    if isinstance(severity_name, str) and severity_name in ("natural", "ugly"):
+        for k, tw in NATURAL_SPEC_TWEAKS.items():
+            if k in out:
+                out[k].update(tw)
+    return out
+
+
+def uses_sample_all(severity_name):
+    return isinstance(severity_name, str) and severity_name in ("natural", "ugly")
+
+
+# Per-sample global severity tiers (update8). The underlying field is exactly
+# update7 (same axes / sigmas / grouped clip). A single multiplier then scales
+# the whole field so the dataset covers almost-unchanged, slightly uglier, and
+# strongly uglier (= update7, multiplier ~1.0). Identity pairs (x=y) stay
+# separate via --id-fraction and are not a tier.
+TIER_NAMES = ("almost", "slight", "strong")
+DEFAULT_TIER_PROBS = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+DEFAULT_TIER_SCALES = {
+    "almost": (0.12, 0.28),   # tiny warp, distinct from identity (0)
+    "slight": (0.45, 0.70),   # clearly milder than update7
+    "strong": (0.97, 1.03),   # ≈ update7; tight jitter only
+}
+
+
+def parse_tier_probs(values, n=3):
+    """Normalize a length-n list of probabilities. None → default thirds."""
+    if values is None:
+        return tuple(DEFAULT_TIER_PROBS)
+    xs = [float(v) for v in values]
+    if len(xs) != n or any(v < 0 for v in xs) or sum(xs) <= 0:
+        raise ValueError(f"--tier-probs needs {n} non-negative numbers that sum to > 0, got {values}")
+    s = float(sum(xs))
+    return tuple(v / s for v in xs)
+
+
+def parse_tier_scales(values, names=TIER_NAMES):
+    """Parse ['lo,hi', ...] or a dict into {name: (lo, hi)}."""
+    if values is None:
+        return {k: tuple(v) for k, v in DEFAULT_TIER_SCALES.items()}
+    if isinstance(values, dict):
+        out = {k: tuple(DEFAULT_TIER_SCALES[k]) for k in names}
+        for k, v in values.items():
+            if k not in out:
+                continue
+            if isinstance(v, (list, tuple)) and len(v) == 2:
+                lo, hi = float(v[0]), float(v[1])
+            else:
+                raise ValueError(f"tier scale for {k} must be (lo, hi)")
+            if hi < lo:
+                lo, hi = hi, lo
+            out[k] = (lo, hi)
+        return out
+    if len(values) != len(names):
+        raise ValueError(f"--tier-scales needs {len(names)} lo,hi pairs, got {values}")
+    out = {}
+    for name, raw in zip(names, values):
+        parts = [p.strip() for p in str(raw).replace("-", ",", 1).split(",")]
+        if len(parts) != 2:
+            raise ValueError(f"--tier-scales {name} must be lo,hi (got {raw!r})")
+        lo, hi = float(parts[0]), float(parts[1])
+        if hi < lo:
+            lo, hi = hi, lo
+        out[name] = (lo, hi)
+    return out
+
+
+def sample_severity_tier(rng, probs=None, scales=None, names=TIER_NAMES):
+    """Return (tier_name, scale). The scale multiplies the already-clipped update7 field."""
+    names = tuple(names)
+    probs = parse_tier_probs(probs, n=len(names))
+    scales = parse_tier_scales(scales, names)
+    i = int(rng.choice(len(names), p=np.asarray(probs, float)))
+    name = names[i]
+    lo, hi = scales[name]
+    scale = float(lo) if hi <= lo + 1e-12 else float(rng.uniform(lo, hi))
+    return name, scale
+
+
+def format_tier_settings(probs=None, scales=None, names=TIER_NAMES):
+    probs = parse_tier_probs(probs, n=len(names))
+    scales = parse_tier_scales(scales, names)
+    bits = []
+    for n, p in zip(names, probs):
+        lo, hi = scales[n]
+        bits.append(f"{n} {p:.0%} ×U[{lo:.2f},{hi:.2f}]")
+    return ", ".join(bits)
+
+
+def spec_for_gender(gender="all", base=None):
+    """Copy of `base` (default DEFAULT_SPEC) with attractiveness-norm directions
+    set per gender. Shared types (eye tilt, nose/philtrum length, alars, smaller
+    eyes, thinner lips, …) stay the same. Gender-specific:
+
+      female (uglier = less feminine): wider/squarer jaw, longer chin,
+        lower/heavier brows (smaller brow–eye gap).
+      male (uglier = less masculine): narrower/weaker jaw, receding/shorter
+        chin, higher/more arched brows (larger brow–eye gap).
+    """
+    spec = {k: dict(v) for k, v in (base or DEFAULT_SPEC).items()}
+    g = (gender or "all").lower()
+    # jaw_width is bimodal (too wide AND too narrow are both uglier) for every gender.
+    # chin is "bigger = uglier" (length + width) for every gender.
+    # Only brows stay gender-specific (female down, male up).
+    if g == "female":
+        if "brow_eye_gap" in spec:
+            spec["brow_eye_gap"].update(mode="neg", p=0.40, sigma=0.024)
+        if "chin_length" in spec:
+            spec["chin_length"].update(mode="pos", p=0.45, sigma=0.055)
+        if "chin_width" in spec:
+            spec["chin_width"].update(mode="pos", p=0.42, sigma=0.030)
+    elif g == "male":
+        if "brow_eye_gap" in spec:
+            spec["brow_eye_gap"].update(mode="pos", p=0.35, sigma=0.024)
+        if "chin_length" in spec:
+            spec["chin_length"].update(mode="pos", p=0.42, sigma=0.052)
+        if "chin_width" in spec:
+            spec["chin_width"].update(mode="pos", p=0.40, sigma=0.028)
+    return spec
+
+
+def _n_active_probs(support, peak=None):
+    """Discrete distribution over `support`, peaked at `peak` (or the mid-range)."""
+    xs = np.array(list(support), float)
+    if peak is None:
+        peak = 6.0 if 6 in support else float(xs.mean())
+    span = max(float(xs.max() - xs.min()), 1.0)
+    sigma = max(0.85, span / 3.0)
+    w = np.exp(-0.5 * ((xs - peak) / sigma) ** 2)
+    return w / w.sum()
+
+
+def _natural_z(rng, mode, clip=2.0):
+    """Mostly-moderate, occasionally-strong magnitude.
+
+    70%: 0.45 + Beta(1.8, 2.2)*1.15  → mid-range visible change.
+    30%: up to `clip` with a heavier tail. `bimodal` gets a random sign.
+    """
+    if rng.random() < 0.70:
+        mag = 0.45 + float(rng.beta(1.8, 2.2)) * 1.15          # ~0.45–1.60, mean ~0.97
+    else:
+        mag = 0.80 + float(rng.beta(1.4, 1.8)) * max(float(clip) - 0.80, 0.8)
+    mag = float(min(mag, float(clip)))
+    if mode == "pos":
+        return mag
+    if mode == "neg":
+        return -mag
+    if mode == "bimodal":
+        return mag if rng.random() < 0.5 else -mag
+    return float(np.clip(rng.normal(0.0, 0.55), -clip, clip))
 
 
 def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
-                  min_active=2, max_active=6):
-    """Choose which distortions are active and sample clipped-gaussian amounts.
+                  min_active=2, max_active=6, peak_active=None, gender="",
+                  reverse_frac=0.0, reverse_scale=0.5, force_sign=None,
+                  sample_all=False, sigma_scale=1.0, strength_clip=2.0):
+    """Sample distortion amounts.
 
-    First sample how many types to apply (typically 3–5, min_active..max_active),
-    then pick that many types without replacement with weights proportional to
-    each type's `p` (so 'important' types with higher p appear more often).
+    Default (sample_all=False): pick n types then a clipped-gaussian amount.
+    sample_all=True (`natural`/`ugly`): every type with p>0 is applied, each
+    with its own mostly-weak Beta strength (a few come out strong).
+
+    `reverse_frac`: for one-sided types, with this probability flip to the
+    opposite of the 'ugly' direction, at `reverse_scale`. Forced signs are
+    never reversed. Natural default is 0.
     """
     spec = spec or DEFAULT_SPEC
+    force_sign = dict(force_sign or {})
     P = {k: 0.0 for k in spec}
     P["eye_asym_side"] = "right" if rng.random() < 0.5 else "left"
     P["eye_tilt_side"] = "right" if rng.random() < 0.5 else "left"
     P["face_asym_side"] = "right" if rng.random() < 0.5 else "left"
     P["nose_deviate_side"] = "right" if rng.random() < 0.5 else "left"
+    P["nose_ala_side"] = "right" if rng.random() < 0.5 else "left"
+    P["brow_asym_side"] = "right" if rng.random() < 0.5 else "left"
+    P["mouth_asym_side"] = "right" if rng.random() < 0.5 else "left"
+    P["chin_shift_side"] = "right" if rng.random() < 0.5 else "left"
+    P["cheek_puff_side"] = "right" if rng.random() < 0.5 else "left"
+    P["cheek_puff_asym"] = round(float(min(0.20, abs(rng.normal()) * 0.08)), 4)
+    P["bilat_side"] = "right" if rng.random() < 0.5 else "left"
+    P["bilat_asym"] = round(float(min(0.18, abs(rng.normal()) * 0.07)), 4)
+    P["lf_warp_seed"] = int(rng.integers(0, 2**31 - 1))
+    P["gender"] = (gender or "")
+    # small random mix over 3 latent "ordinary" modes (used if a PCA prior is present)
+    P["ordinary_pca"] = [round(float(np.clip(rng.normal(), -2, 2)), 4) for _ in range(3)]
     keys = list(spec)
-    # discrete n: 2..6, peaked at 4 (E[n]≈4.0)
-    n_lo, n_hi = int(min_active), int(max(min_active, max_active))
-    n_hi = min(n_hi, len(keys))
-    support = list(range(n_lo, n_hi + 1))
-    # default weights if the range is the usual 2–6; otherwise uniform-ish peaked at mid
-    default_w = {2: 0.10, 3: 0.24, 4: 0.36, 5: 0.22, 6: 0.08}
-    w = np.array([default_w.get(n, 1.0) for n in support], float)
-    w = w / w.sum()
-    n_active = int(rng.choice(support, p=w))
-    weights = np.array([max(spec[k]["p"] * p_scale, 1e-6) for k in keys], float)
-    weights = weights / weights.sum()
-    # weighted sample without replacement
-    chosen, avail, aw = [], list(range(len(keys))), weights.copy()
-    for _ in range(n_active):
-        aw = aw / aw.sum()
-        i = int(rng.choice(len(avail), p=aw))
-        chosen.append(avail.pop(i))
-        aw = np.delete(aw, i)
-    active = [keys[i] for i in chosen]
+    if sample_all:
+        active = [k for k in keys if float(spec[k].get("p", 0) or 0) * float(p_scale) > 0]
+    else:
+        n_lo, n_hi = int(min_active), int(max(min_active, max_active))
+        n_hi = min(n_hi, len(keys))
+        support = list(range(max(n_lo, 1), n_hi + 1))
+        w = _n_active_probs(support, peak_active)
+        n_active = int(rng.choice(support, p=w))
+        weights = np.array([max(spec[k]["p"] * p_scale, 1e-6) for k in keys], float)
+        weights = weights / weights.sum()
+        chosen, avail, aw = [], list(range(len(keys))), weights.copy()
+        for _ in range(n_active):
+            aw = aw / aw.sum()
+            i = int(rng.choice(len(avail), p=aw))
+            chosen.append(avail.pop(i))
+            aw = np.delete(aw, i)
+        active = [keys[i] for i in chosen]
     for k in active:
         s = spec[k]
-        z = float(np.clip(rng.normal(), -clip, clip))
-        z = abs(z) if s["mode"] == "pos" else (-abs(z) if s["mode"] == "neg" else z)
-        P[k] = round(z * s["sigma"] * severity, 5)
+        mode = s.get("mode", "signed")
+        if sample_all:
+            z = _natural_z(rng, mode, clip=strength_clip)
+        else:
+            z = float(np.clip(rng.normal(), -clip, clip))
+            if mode == "pos":
+                z = abs(z)
+            elif mode == "neg":
+                z = -abs(z)
+            elif mode == "bimodal":
+                z = abs(z) if rng.random() < 0.5 else -abs(z)
+        val = z * s["sigma"] * float(sigma_scale) * severity
+        # occasional heavy tail (e.g. obesity-level double chin), still realism-clipped later
+        if s.get("tail") == "heavy" and rng.random() < 0.22:
+            val *= float(rng.uniform(1.7, 2.35))
+        reversed_k = False
+        # per-axis reverse (spec.reverse_frac wins; else the global flag).
+        # skipped for two-sided/bimodal types and for keys locked by --force-sign.
+        rf = s["reverse_frac"] if s.get("reverse_frac") is not None else reverse_frac
+        rs = s["reverse_scale"] if s.get("reverse_scale") is not None else reverse_scale
+        if (mode in ("pos", "neg")
+                and k not in force_sign
+                and rf and float(rf) > 0
+                and rng.random() < float(rf)):
+            val = -val * float(rs)
+            reversed_k = True
+        P[k] = round(float(val), 5)
+        if reversed_k:
+            P.setdefault("reversed", []).append(k)
+    # Optional hard locks from --force-sign (e.g. nostril_width=+ never shrinks).
+    for k, mode in force_sign.items():
+        if k in P and mode == "pos":
+            P[k] = abs(float(P[k]))
+        elif k in P and mode == "neg":
+            P[k] = -abs(float(P[k]))
     P["active"] = active
     P["severity"] = round(float(severity), 4)
+    # update3 default: widen alae whenever the (possibly forced) mode is pos
+    ala_mode = force_sign.get("nostril_width") or (spec.get("nostril_width") or {}).get("mode")
+    P["force_ala_widen"] = bool(ala_mode == "pos")
+    P["force_sign"] = {k: force_sign[k] for k in force_sign}
+    P["sample_all"] = bool(sample_all)
+    if "reversed" not in P:
+        P["reversed"] = []
     return P
 
 
@@ -204,17 +492,28 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
     fw, L = g["fw"], g["L"]
     cx = g["cx"]
 
-    # ----- eyes: distance, size, vertical asymmetry -----
+    # ----- eyes: independent width / height / distance / vertical / asymmetry -----
+    # eye_size is a legacy combined scale (fx=0.6 sc, fy=sc). natural uses eye_width + eye_opening.
     for side in ("right", "left"):
         c, ew = g["eye_c"][side], g["eye_w"][side]
         out = -1.0 if side == "right" else 1.0
         if _p(P, "eye_distance"):
             _translate(d, X, Y, c, (out * P["eye_distance"] * fw / 2, 0.0), 0.8 * ew, 0.7 * ew)
+        if _p(P, "eye_vertical"):
+            _translate(d, X, Y, c, (0.0, P["eye_vertical"] * fw), 0.85 * ew, 0.75 * ew)
         if _p(P, "eye_asym_shift") and P.get("eye_asym_side", "left") == side:
             _translate(d, X, Y, c, (0.0, P["eye_asym_shift"] * fw), 0.7 * ew, 0.6 * ew)
-        sc = _p(P, "eye_size") + (_p(P, "eye_asym_scale") if P.get("eye_asym_side", "left") == side else 0.0)
-        if sc:
-            _scale_about(d, X, Y, c, 0.6 * sc, sc, 0.7 * ew, 0.7 * ew)
+        asym = _p(P, "eye_asym_scale") if P.get("eye_asym_side", "left") == side else 0.0
+        open_as = _p(P, "eye_asym_opening") if P.get("eye_asym_side", "left") == side else 0.0
+        wx = _p(P, "eye_width") + 0.6 * _p(P, "eye_size") + asym
+        hy = _p(P, "eye_opening") + _p(P, "eye_height") + _p(P, "eye_size") + 0.5 * asym + open_as
+        if P.get("bilat_asym") and side == P.get("bilat_side"):
+            mul = 1.0 + float(P.get("bilat_asym") or 0)
+            wx, hy = wx * mul, hy * mul
+        if wx:
+            _scale_about(d, X, Y, c, wx, 0.0, 0.70 * ew, 0.55 * ew)
+        if hy:
+            _scale_about(d, X, Y, c, 0.12 * hy, hy, 0.65 * ew, 0.55 * ew)
 
     # ----- canthal tilt (outer corners droop); optional per-eye extra -----
     tilt_both = _p(P, "eye_tilt")
@@ -228,20 +527,38 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
     # ----- brow–eye gap (signed: + = brows move up, larger gap) -----
     if _p(P, "brow_eye_gap"):
         _apply_brow_eye_gap(d, X, Y, g, P["brow_eye_gap"] * fw)
+    if _p(P, "brow_tilt"):
+        _apply_brow_tilt(d, X, Y, g, P["brow_tilt"] * fw)
+    if _p(P, "brow_arch"):
+        _apply_brow_arch(d, X, Y, g, P["brow_arch"] * fw)
+    if _p(P, "brow_height_asym"):
+        _apply_brow_height_asym(d, X, Y, g, P["brow_height_asym"] * fw,
+                                P.get("brow_asym_side", "left"))
 
     # ----- nose: length, alar width, tip width, deviation -----
     nw = g["nose_w"]
     if _p(P, "nostril_width"):
-        _scale_about(d, X, Y, g["nose_c"], P["nostril_width"], 0.3 * P["nostril_width"],
+        nw_amt = float(P["nostril_width"])
+        if P.get("force_ala_widen") or (P.get("force_sign") or {}).get("nostril_width") == "pos":
+            nw_amt = abs(nw_amt)
+        _scale_about(d, X, Y, g["nose_c"], nw_amt, 0.3 * nw_amt,
                      0.65 * nw, 0.45 * nw)
     if _p(P, "nose_length"):
         _translate(d, X, Y, g["nose_c"], (0.0, P["nose_length"] * fw), 0.55 * nw, 0.60 * nw)
+    if _p(P, "nose_vertical"):
+        _translate(d, X, Y, g["nose_c"], (0.0, P["nose_vertical"] * fw), 0.70 * nw, 0.85 * nw)
     if _p(P, "nose_tip_width"):
-        _scale_about(d, X, Y, g["nose_tip"], P["nose_tip_width"], 0.15 * P["nose_tip_width"],
+        nt_amt = float(P["nose_tip_width"])
+        if (P.get("force_sign") or {}).get("nose_tip_width") == "pos":
+            nt_amt = abs(nt_amt)
+        _scale_about(d, X, Y, g["nose_tip"], nt_amt, 0.15 * nt_amt,
                      0.38 * nw, 0.32 * nw)
     if _p(P, "nose_deviate"):
         _apply_nose_deviate(d, X, Y, g, P["nose_deviate"] * fw,
                             P.get("nose_deviate_side", "left"))
+    if _p(P, "nose_ala_asym"):
+        _apply_nose_ala_asym(d, X, Y, g, P["nose_ala_asym"],
+                             P.get("nose_ala_side", "left"))
 
     # ----- midface length (eyes-to-mouth longer) -----
     if _p(P, "midface_length"):
@@ -262,11 +579,80 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
                      0.75 * g["mouth_w"], 0.70 * lh)
 
     # ----- jaw / chin / cheeks / one-sided face asymmetry (one kernel) -----
-    if any(_p(P, k) for k in ("jaw_width", "chin_length", "cheek_width", "face_asymmetry")):
+    if any(_p(P, k) for k in ("jaw_width", "cheek_width", "face_asymmetry")):
         _apply_lower_face(d, X, Y, g,
-                          jaw=_p(P, "jaw_width"), chin=_p(P, "chin_length"),
+                          jaw=_p(P, "jaw_width"), chin=0.0,
                           cheek=_p(P, "cheek_width"), asym=_p(P, "face_asymmetry"),
                           asym_side=P.get("face_asym_side", "left"))
+    if _p(P, "chin_length") or _p(P, "midface_length") or _p(P, "philtrum_length") or _p(P, "mouth_vertical"):
+        # Midface/philtrum/mouth-vertical drop the mouth. Add that drop to the
+        # chin motion so measured chin_len grows instead of shrinking.
+        mouth_drop = (abs(_p(P, "midface_length")) + abs(_p(P, "philtrum_length"))
+                      + abs(_p(P, "mouth_vertical")))
+        _apply_chin_lengthen(d, X, Y, g, (_p(P, "chin_length") + 0.90 * mouth_drop) * fw)
+    if _p(P, "chin_width"):
+        _apply_chin_width(d, X, Y, g, P["chin_width"])
+    if _p(P, "gonial_angle"):
+        _apply_gonial_angle(d, X, Y, g, P["gonial_angle"])
+
+    if _p(P, "cheek_puff"):
+        _apply_cheek_puff(d, X, Y, g, P["cheek_puff"],
+                          asym=_p(P, "cheek_puff_asym"),
+                          asym_side=P.get("cheek_puff_side", "left"))
+
+    if _p(P, "nose_bridge_width"):
+        _apply_nose_bridge_width(d, X, Y, g, P["nose_bridge_width"])
+
+    if _p(P, "upper_lip_thin"):
+        _apply_upper_lip_thin(d, X, Y, g, P["upper_lip_thin"])
+
+    if _p(P, "lower_lip_thin"):
+        _apply_lower_lip_thin(d, X, Y, g, P["lower_lip_thin"])
+    if _p(P, "mouth_corner_droop"):
+        _apply_mouth_corner_droop(d, X, Y, g, P["mouth_corner_droop"] * fw)
+    if _p(P, "mouth_corner_asym"):
+        _apply_mouth_corner_asym(d, X, Y, g, P["mouth_corner_asym"] * fw,
+                                 P.get("mouth_asym_side", "left"))
+    if _p(P, "chin_shift"):
+        sgn = -1.0 if P.get("chin_shift_side", "left") == "right" else 1.0
+        _apply_chin_shift(d, X, Y, g, sgn * P["chin_shift"] * fw)
+    if _p(P, "mouth_vertical"):
+        _apply_mouth_vertical(d, X, Y, g, P["mouth_vertical"] * fw)
+
+    if _p(P, "cheek_drop"):
+        _apply_cheek_drop(d, X, Y, g, P["cheek_drop"] * fw,
+                          asym=_p(P, "bilat_asym"),
+                          asym_side=P.get("bilat_side", "left"))
+
+    if _p(P, "cheekbone_pointed"):
+        _apply_cheekbone_pointed(d, X, Y, g, P["cheekbone_pointed"],
+                                 asym=_p(P, "bilat_asym"),
+                                 asym_side=P.get("bilat_side", "left"))
+    # protrusion (new) + legacy prominence name
+    prot = _p(P, "cheekbone_protrusion") + _p(P, "cheekbone_prominence")
+    if prot:
+        _apply_cheekbone_protrusion(d, X, Y, g, prot,
+                                    asym=_p(P, "bilat_asym"),
+                                    asym_side=P.get("bilat_side", "left"))
+
+    if _p(P, "lower_face_scale"):
+        _apply_lower_face_scale(d, X, Y, g, P["lower_face_scale"])
+    if _p(P, "face_width"):
+        _apply_face_width(d, X, Y, g, P["face_width"])
+    if _p(P, "face_length"):
+        _apply_face_length(d, X, Y, g, P["face_length"])
+
+    if _p(P, "double_chin"):
+        _apply_double_chin(d, X, Y, g, P["double_chin"] * fw)
+
+    if _p(P, "face_lf_warp"):
+        _apply_lf_warp(d, X, Y, g, P["face_lf_warp"], P.get("lf_warp_seed", 0))
+
+    if _p(P, "ordinary_dev"):
+        _apply_ordinary_dev(d, X, Y, g, P["ordinary_dev"],
+                            gender=P.get("gender") or "",
+                            seed=P.get("lf_warp_seed", 0),
+                            pca_mix=P.get("ordinary_pca"))
 
     # ----- forehead -----
     if _p(P, "forehead_height") or _p(P, "forehead_width"):
@@ -280,6 +666,8 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
             pts.append(L[i]); vecs.append([0.0, 0.0])
         _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.13 * fw, w0=0.2)
 
+    if P.get("force_ala_widen") or (P.get("force_sign") or {}).get("nostril_width") == "pos":
+        _enforce_alae_non_narrowing(d, X, Y, g, size)
     return d.astype(np.float32)
 
 
@@ -324,20 +712,91 @@ def _apply_brow_eye_gap(d, X, Y, g, gap_px):
 
 
 def _apply_nose_deviate(d, X, Y, g, amp_px, side):
-    """Bend the nasal bridge toward `side` (subject's right/left), more at the tip than the root."""
+    """Skewed / curved nasal bridge toward `side`, more at mid-bridge and tip than the root."""
     L, fw = g["L"], g["fw"]
     sgn = -1.0 if side == "right" else 1.0          # subject's right = image left = -x
-    # weights along the bridge, root → tip
-    wts = {168: 0.05, 6: 0.15, 197: 0.40, 195: 0.65, 5: 0.85, 4: 1.00, 1: 1.00}
+    # mid-bridge gets a slightly stronger bend than a pure lean (reads as a curve / skew)
+    wts = {168: -0.06, 6: 0.12, 197: 0.62, 195: 0.90, 5: 1.00, 4: 1.05, 1: 1.10}
     pts, vecs = [], []
     for i, w in wts.items():
-        pts.append(L[i]); vecs.append([sgn * amp_px * w, 0.15 * amp_px * w])  # slight tip-down too
-    # alae follow partially so the nose moves as a unit, not just the ridge
-    for i in GROUPS["right_ala"] + GROUPS["left_ala"]:
-        pts.append(L[i]); vecs.append([sgn * amp_px * 0.35, 0.0])
-    for i in [IDX["GLABELLA"], 9, 8, IDX["LIP_UP"], IDX["SUBNASALE"]]:
+        pts.append(L[i]); vecs.append([sgn * amp_px * w, 0.12 * amp_px * max(w, 0.0)])
+    # the ala we bend toward follows more; the other less (one-sided nostril shift)
+    toward = GROUPS["right_ala"] if side == "right" else GROUPS["left_ala"]
+    other = GROUPS["left_ala"] if side == "right" else GROUPS["right_ala"]
+    for i in toward:
+        pts.append(L[i]); vecs.append([sgn * amp_px * 0.55, 0.08 * amp_px])
+    for i in other:
+        pts.append(L[i]); vecs.append([sgn * amp_px * 0.18, 0.0])
+    for i in [IDX["GLABELLA"], 9, 8, IDX["LIP_UP"], IDX["SUBNASALE"],
+              IDX["R_EYE_IN"], IDX["L_EYE_IN"]]:
         pts.append(L[i]); vecs.append([0.0, 0.0])
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.18)
+
+
+def _apply_nose_ala_asym(d, X, Y, g, amt, side):
+    """One ala slightly bigger and a little higher; the other ala stays put."""
+    L, fw = g["L"], g["fw"]
+    ids = GROUPS["right_ala"] if side == "right" else GROUPS["left_ala"]
+    other = GROUPS["left_ala"] if side == "right" else GROUPS["right_ala"]
+    c = L[list(ids)].mean(axis=0)
+    out = -1.0 if side == "right" else 1.0
+    _scale_about(d, X, Y, c, amt, 0.30 * amt, 0.22 * fw, 0.18 * fw)
+    _translate(d, X, Y, c, (out * 0.15 * amt * fw, -0.40 * amt * fw), 0.20 * fw, 0.16 * fw)
+    # lock the other ala, tip, and eyes
+    pts, vecs = [], []
+    for i in list(other) + [IDX["NOSE_TIP"], IDX["SUBNASALE"], IDX["GLABELLA"],
+                            IDX["R_EYE_IN"], IDX["L_EYE_IN"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    if pts:
+        _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.07 * fw, w0=0.16)
+
+
+def _apply_brow_height_asym(d, X, Y, g, dy_px, side):
+    """Raise or lower one brow; the other brow and both eyes stay put."""
+    L, fw = g["L"], g["fw"]
+    ids = GROUPS["right_brow"] if side == "right" else GROUPS["left_brow"]
+    other = GROUPS["left_brow"] if side == "right" else GROUPS["right_brow"]
+    pts, vecs = [], []
+    for i in ids:
+        pts.append(L[i]); vecs.append([0.0, dy_px])
+    for i in list(other) + GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["GLABELLA"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.08 * fw, w0=0.18)
+
+
+def _apply_mouth_corner_asym(d, X, Y, g, drop_px, side):
+    """Drop only one mouth corner (the other stays). Mid-lips follow a little."""
+    L, fw = g["L"], g["fw"]
+    if side == "right":
+        pairs = ((IDX["MOUTH_R"], 1.0), (61, 1.0), (185, 0.70), (146, 0.55))
+    else:
+        pairs = ((IDX["MOUTH_L"], 1.0), (291, 1.0), (409, 0.70), (375, 0.55))
+    pts, vecs = [], []
+    for i, w in pairs:
+        pts.append(L[i]); vecs.append([0.0, drop_px * w])
+    for i, w in ((IDX["LIP_UP"], 0.12), (IDX["LIP_LOW"], 0.16), (13, 0.10), (14, 0.10)):
+        pts.append(L[i]); vecs.append([0.0, drop_px * w])
+    other = IDX["MOUTH_L"] if side == "right" else IDX["MOUTH_R"]
+    for i in [other, IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["CHIN"],
+              IDX["R_EYE_IN"], IDX["L_EYE_IN"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.08 * fw, w0=0.18)
+
+
+def _apply_chin_shift(d, X, Y, g, dx_px):
+    """Mild lateral shift of the chin and nearby jaw, leaving ears and eyes put."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    for i, w in ((IDX["CHIN"], 1.00), (152, 1.00), (176, 0.75), (148, 0.90),
+                 (377, 0.90), (400, 0.75), (175, 0.55), (199, 0.45),
+                 (171, 0.35), (396, 0.35), (58, 0.22), (288, 0.22)):
+        pts.append(L[i]); vecs.append([dx_px * w, 0.0])
+    for i in GROUPS["lower_lip"]:
+        pts.append(L[i]); vecs.append([0.22 * dx_px, 0.0])
+    for i in [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["R_EAR"], IDX["L_EAR"],
+              IDX["R_EYE_IN"], IDX["L_EYE_IN"], IDX["GLABELLA"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw, w0=0.16)
 
 
 def _apply_midface(d, X, Y, g, delta_px):
@@ -374,6 +833,22 @@ def _apply_philtrum(d, X, Y, g, delta_px):
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.18)
 
 
+
+def _apply_chin_lengthen(d, X, Y, g, amt_px):
+    """Push the chin tip and under-chin points down; mouth/nose stay put so chin_len grows."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    for i, w in ((IDX["CHIN"], 1.00), (152, 1.00), (176, 0.72), (148, 0.88),
+                 (377, 0.88), (400, 0.72), (175, 0.50), (199, 0.40),
+                 (171, 0.30), (396, 0.30)):
+        pts.append(L[i]); vecs.append([0.0, amt_px * w])
+    for i in (list(GROUPS["upper_lip"]) + list(GROUPS["lower_lip"])
+              + [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["R_EAR"], IDX["L_EAR"],
+                 IDX["R_EYE_IN"], IDX["L_EYE_IN"], IDX["GLABELLA"]]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw, w0=0.16)
+
+
 def _apply_lower_face(d, X, Y, g, jaw, chin, cheek, asym, asym_side):
     """Combined jaw-width, chin-length, cheek-width and one-sided face asymmetry."""
     L, fw, cx = g["L"], g["fw"], g["cx"]
@@ -406,6 +881,762 @@ def _apply_lower_face(d, X, Y, g, jaw, chin, cheek, asym, asym_side):
               IDX["SUBNASALE"], IDX["NOSE_TIP"]]:
         pts.append(L[i]); vecs.append([0.0, 0.0])
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw)
+
+
+
+# (idx_right, idx_left, w_outward, w_down) — subject's right is image-left.
+# Main mass is the buccal mound and jowl, below the zygoma and above the chin tip.
+_PUFF_PAIRS = [
+    # mid-upper zygoma (kept low so puff sits *below* the cheekbone)
+    (50, 280, 0.18, 0.05),
+    (101, 330, 0.22, 0.06),
+    (118, 347, 0.20, 0.05),
+    (119, 348, 0.16, 0.04),
+    # mid / lower buccal (the chubby-cheek bulge)
+    (205, 425, 1.00, 0.28),
+    (187, 411, 0.95, 0.30),
+    (147, 376, 0.90, 0.32),
+    (123, 352, 0.85, 0.22),
+    (116, 345, 0.80, 0.18),
+    (117, 346, 0.55, 0.12),
+    (207, 427, 0.95, 0.35),
+    (216, 436, 1.00, 0.38),
+    (213, 433, 0.88, 0.30),
+    (192, 416, 0.75, 0.22),
+    (214, 434, 0.70, 0.20),
+    (135, 364, 0.65, 0.25),
+    (138, 367, 0.60, 0.22),
+    (215, 435, 0.80, 0.28),
+    (177, 401, 0.55, 0.18),
+    (206, 426, 0.70, 0.25),
+    (203, 423, 0.45, 0.15),
+    (36, 266, 0.50, 0.18),
+    (142, 371, 0.55, 0.20),
+    (126, 355, 0.40, 0.12),
+    (212, 432, 0.75, 0.30),
+    (202, 422, 0.50, 0.20),
+    (204, 424, 0.45, 0.18),
+    (194, 418, 0.40, 0.15),
+    # jowl / mid-jaw: widen the lower-face contour, leave the chin tip alone
+    (172, 397, 0.85, 0.22),
+    (136, 365, 0.95, 0.28),
+    (150, 379, 0.80, 0.22),
+    (149, 378, 0.40, 0.10),
+    # gonion: outward + down rounds / softens a sharp jaw angle
+    (58, 288, 0.62, 0.40),
+    (132, 361, 0.30, 0.12),
+    # mouth corners follow only a little (fat shouldn't stretch the mouth)
+    (61, 291, 0.12, 0.08),
+]
+_PUFF_LID_R = (145, 153, 154, 163, 144, 7)
+_PUFF_LID_L = (374, 380, 381, 390, 373, 249)
+
+
+def _apply_cheek_puff(d, X, Y, g, amt, asym=0.0, asym_side="left"):
+    """Puff the buccal fat and jowls: outward bulge, slight downward weight, rounder jaw.
+
+    `amt` is a fraction of face width (positive = fatter). A small `asym` (0–0.2)
+    boosts one side so the puff is not perfectly symmetric.
+    Lower eyelids are lifted only very slightly (and the eye opening narrowed a
+    touch) as a secondary chubby-cheek cue. Eyes, nose, lips and chin tip are
+    anchored so the face does not break apart.
+    """
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+
+    def _mul(side):
+        if not asym:
+            return 1.0
+        return 1.0 + asym if side == asym_side else 1.0 - 0.35 * asym
+
+    for i_r, i_l, wo, wd in _PUFF_PAIRS:
+        for side, i in (("right", i_r), ("left", i_l)):
+            mul = _mul(side)
+            out = -1.0 if side == "right" else 1.0
+            pts.append(L[i])
+            vecs.append([out * amt * fw * wo * mul, amt * fw * wd * mul])
+
+    # very mild lower-lid lift (negative y = up)
+    lid_up = 0.10 * amt * fw
+    for side, ids in (("right", _PUFF_LID_R), ("left", _PUFF_LID_L)):
+        mul = _mul(side)
+        for i in ids:
+            pts.append(L[i])
+            vecs.append([0.0, -lid_up * mul])
+
+    # anchors: upper lids / iris, brows, nose, mid-lips, chin tip, ears, forehead
+    anchors = (
+        list(GROUPS["right_iris"]) + list(GROUPS["left_iris"])
+        + [33, 133, 246, 161, 160, 159, 158, 157, 173,   # right upper / inner eye
+           263, 362, 466, 388, 387, 386, 385, 384, 398]  # left upper / inner eye
+        + list(GROUPS["right_brow"]) + list(GROUPS["left_brow"])
+        + list(GROUPS["nose_bridge"]) + list(GROUPS["right_ala"]) + list(GROUPS["left_ala"])
+        + [IDX["NOSE_TIP"], IDX["SUBNASALE"], IDX["LIP_UP"], IDX["LIP_LOW"], 13, 14,
+           IDX["CHIN"], 148, 377, IDX["R_EAR"], IDX["L_EAR"], 93, 323,
+           IDX["GLABELLA"], IDX["FOREHEAD_TOP"]]
+    )
+    for i in anchors:
+        pts.append(L[i])
+        vecs.append([0.0, 0.0])
+
+    _kernel_reg(d, X, Y, np.array(pts, dtype=np.float64), np.array(vecs, dtype=np.float64),
+                0.12 * fw, w0=0.18)
+
+    # tiny extra vertical shrink of the palpebral opening (on top of the lid lift)
+    for side in ("right", "left"):
+        c, ew = g["eye_c"][side], g["eye_w"][side]
+        _scale_about(d, X, Y, c, 0.0, -0.12 * amt * _mul(side), 0.55 * ew, 0.50 * ew)
+
+
+
+def _side_mul(side, asym, asym_side):
+    if not asym:
+        return 1.0
+    return 1.0 + asym if side == asym_side else 1.0 - 0.35 * asym
+
+
+def _apply_nose_bridge_width(d, X, Y, g, amt):
+    """Widen and slightly flatten the nasal bridge (bulbous / low-projection mid-nose)."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    # mid-bridge points: more lateral displacement further from midline
+    ids = [6, 197, 195, 5, 4, 51, 45, 281, 275, 196, 419, 3, 248]
+    cx = g["cx"]
+    for i in ids:
+        out = np.sign(L[i, 0] - cx) or 1.0
+        # slightly more at mid-bridge than at root
+        w = 1.0 if i in (197, 195, 5, 196, 419) else 0.65
+        pts.append(L[i])
+        vecs.append([out * amt * fw * w, 0.15 * amt * fw * w])  # slight down = flatter
+    for i in ([IDX["GLABELLA"], 168, 9, IDX["NOSE_TIP"], IDX["SUBNASALE"]]
+              + [IDX["R_EYE_IN"], IDX["L_EYE_IN"]]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.18)
+
+
+def _apply_upper_lip_thin(d, X, Y, g, amt):
+    """Thin only the upper lip (move vermillion toward the mouth slit)."""
+    L, fw = g["L"], g["fw"]
+    mid_y = g["lip_mid"][1]
+    pts, vecs = [], []
+    for i in GROUPS["upper_lip"]:
+        # move down toward the lip line; corners less than the cupid's bow
+        w = 0.45 if i in (IDX["MOUTH_R"], IDX["MOUTH_L"]) else 1.0
+        pts.append(L[i])
+        vecs.append([0.0, amt * g["lip_h"] * w])
+    for i in list(GROUPS["lower_lip"]) + [IDX["SUBNASALE"], IDX["NOSE_TIP"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.07 * fw, w0=0.18)
+
+
+def _apply_mouth_corner_droop(d, X, Y, g, drop_px):
+    """Drop both mouth corners (a mild frown / hanging commissure)."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    for i, w in ((IDX["MOUTH_R"], 1.0), (IDX["MOUTH_L"], 1.0),
+                 (185, 0.70), (409, 0.70), (146, 0.55), (375, 0.55),
+                 (61, 1.0), (291, 1.0)):
+        pts.append(L[i]); vecs.append([0.0, drop_px * w])
+    # mid-lips follow a little so the mouth doesn't tear
+    for i, w in ((IDX["LIP_UP"], 0.20), (IDX["LIP_LOW"], 0.25), (13, 0.15), (14, 0.15)):
+        pts.append(L[i]); vecs.append([0.0, drop_px * w])
+    for i in [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["R_EYE_IN"], IDX["L_EYE_IN"], IDX["CHIN"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.18)
+
+
+
+def _apply_lower_lip_thin(d, X, Y, g, amt):
+    """Thin only the lower lip (move vermillion up toward the mouth slit)."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    for i in GROUPS["lower_lip"]:
+        w = 0.45 if i in (IDX["MOUTH_R"], IDX["MOUTH_L"]) else 1.0
+        pts.append(L[i])
+        vecs.append([0.0, -amt * g["lip_h"] * w])
+    for i in list(GROUPS["upper_lip"]) + [IDX["CHIN"], IDX["SUBNASALE"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.07 * fw, w0=0.18)
+
+
+def _apply_mouth_vertical(d, X, Y, g, down_px):
+    """Move the whole mouth downward (lower-set mouth). Nose stays put; chin follows a little."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    for i in list(GROUPS["upper_lip"]) + list(GROUPS["lower_lip"]):
+        pts.append(L[i]); vecs.append([0.0, down_px])
+    # chin follows slightly so the lower face does not tear
+    pts.append(L[IDX["CHIN"]]); vecs.append([0.0, 0.22 * down_px])
+    for i in [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["R_EYE_IN"], IDX["L_EYE_IN"],
+              IDX["R_EYE_OUT"], IDX["L_EYE_OUT"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.18)
+
+
+def _apply_brow_tilt(d, X, Y, g, drop_px):
+    """Drop the outer brow tail (negative brow tilt). Inner brow and eyes stay put."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    # MediaPipe brow: inner ... mid ... tail. Tail gets the drop, mid a bit, inner none.
+    tails = {
+        "right": [(IDX["R_BROW_TAIL"], 1.00), (53, 0.70), (52, 0.35), (65, 0.15)],
+        "left":  [(IDX["L_BROW_TAIL"], 1.00), (283, 0.70), (282, 0.35), (295, 0.15)],
+    }
+    for side, pairs in tails.items():
+        for i, w in pairs:
+            pts.append(L[i]); vecs.append([0.0, drop_px * w])
+    for i in GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["GLABELLA"], 9, 107, 336]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.08 * fw, w0=0.18)
+
+
+def _apply_brow_arch(d, X, Y, g, amt_px):
+    """Flatten the brow arch: mid-brow moves down toward the eye (less peaked)."""
+    L, fw = g["L"], g["fw"]
+    pts, vecs = [], []
+    # mid-brow points (approx 52/53 and 282/283 are mid-lateral; 65/295 mid)
+    for i, w in ((52, 1.00), (53, 0.85), (65, 0.70), (66, 0.40),
+                 (282, 1.00), (283, 0.85), (295, 0.70), (296, 0.40)):
+        pts.append(L[i]); vecs.append([0.0, amt_px * w])
+    # tails and inner head, and the eyes, are anchors
+    for i in (IDX["R_BROW_TAIL"], IDX["L_BROW_TAIL"], 107, 336, 55, 285,
+              *GROUPS["right_eye"], *GROUPS["left_eye"], IDX["GLABELLA"]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.07 * fw, w0=0.18)
+
+
+def _apply_chin_width(d, X, Y, g, amt):
+    """Widen (or narrow if amt<0) the chin itself, leaving gonion / cheeks mostly alone."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    chin = L[IDX["CHIN"]]
+    pts, vecs = [], []
+    for i, w in ((152, 0.15), (175, 0.55), (199, 0.40), (176, 0.85), (400, 0.85),
+                 (148, 0.70), (377, 0.70), (149, 0.40), (378, 0.40),
+                 (171, 0.50), (396, 0.50), (140, 0.35), (369, 0.35)):
+        out = np.sign(L[i, 0] - cx) or 1.0
+        pts.append(L[i])
+        vecs.append([out * amt * fw * w, 0.08 * amt * fw * w])
+    for i in [58, 288, 132, 361, IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["LIP_LOW"],
+              IDX["SUBNASALE"], IDX["NOSE_TIP"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.18)
+
+
+def _apply_gonial_angle(d, X, Y, g, amt):
+    """Square the jaw angle: gonion moves down and slightly out (more angular)."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pts, vecs = [], []
+    # 58/288 = gonion, 132/361 just above, 172/397 just below toward jaw body
+    for ir, il, wo, wd in ((58, 288, 0.70, 1.00), (132, 361, 0.40, 0.45),
+                           (172, 397, 0.55, 0.70), (136, 365, 0.25, 0.30)):
+        for i in (ir, il):
+            out = np.sign(L[i, 0] - cx) or 1.0
+            pts.append(L[i])
+            vecs.append([out * amt * fw * wo, amt * fw * wd])
+    for i in [IDX["CHIN"], 152, 176, 400, IDX["MOUTH_R"], IDX["MOUTH_L"],
+              IDX["R_EAR"], IDX["L_EAR"], IDX["SUBNASALE"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.18)
+
+
+def _apply_cheekbone_pointed(d, X, Y, g, amt, asym=0.0, asym_side="left"):
+    """Angular / pointy zygoma: tight kernel at the apex, slightly up and out."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pairs = [
+        (50, 280, 1.00, -0.35),
+        (101, 330, 0.70, -0.22),
+        (118, 347, 0.30, -0.08),
+    ]
+    pts, vecs = [], []
+    for ir, il, w_out, w_up in pairs:
+        for side, i in (("right", ir), ("left", il)):
+            mul = _side_mul(side, asym, asym_side)
+            out = -1.0 if side == "right" else 1.0
+            pts.append(L[i])
+            vecs.append([out * amt * fw * w_out * mul, w_up * amt * fw * mul])
+    for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["SUBNASALE"], IDX["NOSE_TIP"],
+              IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["CHIN"], 58, 288, 205, 425]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.065 * fw, w0=0.16)
+
+
+def _apply_cheekbone_protrusion(d, X, Y, g, amt, asym=0.0, asym_side="left"):
+    """Broader lateral zygoma protrusion (광대 돌출) — volume, not a sharp point."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pairs = [
+        (50, 280, 0.90, -0.08),
+        (101, 330, 1.00, -0.06),
+        (118, 347, 0.85, -0.02),
+        (119, 348, 0.65, 0.00),
+        (117, 346, 0.45, 0.02),
+        (123, 352, 0.35, 0.04),
+        (116, 345, 0.22, 0.02),
+    ]
+    pts, vecs = [], []
+    for ir, il, w_out, w_up in pairs:
+        for side, i in (("right", ir), ("left", il)):
+            mul = _side_mul(side, asym, asym_side)
+            out = -1.0 if side == "right" else 1.0
+            pts.append(L[i])
+            vecs.append([out * amt * fw * w_out * mul, w_up * amt * fw * mul])
+    for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + GROUPS["right_iris"] + GROUPS["left_iris"]
+              + [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["MOUTH_R"], IDX["MOUTH_L"],
+                 IDX["CHIN"], 58, 288]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw, w0=0.16)
+
+
+def _apply_face_width(d, X, Y, g, amt):
+    """Widen (or narrow) the mid/lower face about the midline. Eyes/nose barely move."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pts, vecs = [], []
+    ids = list(GROUPS["jawline"]) + list(GROUPS.get("right_cheek", ())) + list(GROUPS.get("left_cheek", ()))
+    ids += [116, 345, 123, 352, 205, 425, 58, 288, 132, 361]
+    for i in dict.fromkeys(ids):
+        # less at the ears/top, more at mid-cheek / gonion
+        t = 1.0 - 0.45 * abs(L[i, 1] - (g["eye_line"] + 0.22 * fw)) / (0.45 * fw)
+        t = float(np.clip(t, 0.15, 1.0))
+        out = np.sign(L[i, 0] - cx) or 1.0
+        pts.append(L[i])
+        vecs.append([out * amt * fw * t, 0.0])
+    for i in GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["NOSE_TIP"], IDX["SUBNASALE"],
+              IDX["GLABELLA"], IDX["R_EYE_IN"], IDX["L_EYE_IN"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.13 * fw, w0=0.18)
+
+
+def _apply_face_length(d, X, Y, g, amt):
+    """Lengthen the face: chin down, hairline slightly up, midface stretches a little."""
+    L, fw = g["L"], g["fw"]
+    mid = g["eye_line"]
+    pts, vecs = [], []
+    for i in GROUPS["jawline"] + GROUPS.get("chin", [IDX["CHIN"]]):
+        t = np.clip((L[i, 1] - mid) / max(0.28 * fw, 1.0), 0.0, 1.4)
+        pts.append(L[i]); vecs.append([0.0, amt * fw * t])
+    # hairline / forehead top up a little (negative y)
+    try:
+        from .landmarks import forehead_points
+        for p in forehead_points(L, 0.5):
+            pts.append(p); vecs.append([0.0, -0.55 * amt * fw])
+    except Exception:
+        pts.append(L[IDX["FOREHEAD_TOP"]]); vecs.append([0.0, -0.55 * amt * fw])
+    for i in GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["NOSE_TIP"], IDX["GLABELLA"]]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.14 * fw, w0=0.16)
+
+
+def _apply_cheekbone_prominence(d, X, Y, g, amt, asym=0.0, asym_side="left"):
+    """Lateral, angular zygoma protrusion (광대 뾰족/돌출).
+
+    `amt` is a fraction of face width. Positive = more prominent / more lateral
+    and slightly upward (angular cheekbone), without dropping the mid-cheek like
+    cheek_drop or puffing the buccal fat like cheek_puff.
+    """
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pairs = [
+        # apex of the zygomatic arch — strongest, most angular
+        (50, 280, 1.00, -0.22),
+        (101, 330, 0.90, -0.18),
+        (118, 347, 0.70, -0.12),
+        (119, 348, 0.45, -0.06),
+        (117, 346, 0.28, -0.02),
+        # a little width at the outer mid-cheek so it doesn't look like a spike
+        (123, 352, 0.18, 0.00),
+    ]
+    pts, vecs = [], []
+    for ir, il, w_out, w_up in pairs:
+        for side, i in (("right", ir), ("left", il)):
+            mul = _side_mul(side, asym, asym_side)
+            out = -1.0 if side == "right" else 1.0
+            pts.append(L[i])
+            vecs.append([out * amt * fw * w_out * mul, w_up * amt * fw * mul])
+    # keep eyes, nose, lips, jaw angle from being dragged
+    for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + GROUPS["right_iris"] + GROUPS["left_iris"]
+              + [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["MOUTH_R"], IDX["MOUTH_L"],
+                 IDX["CHIN"], 58, 288]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.16)
+
+
+def _apply_cheek_drop(d, X, Y, g, drop_px, asym=0.0, asym_side="left"):
+    """Lower the zygomatic / mid-cheek mound (low cheekbones). Eyes stay put."""
+    L, fw = g["L"], g["fw"]
+    # (idx_r, idx_l, weight) — higher on the zygoma, lower on buccal
+    pairs = [
+        (50, 280, 1.00), (101, 330, 0.95), (118, 347, 0.85), (119, 348, 0.70),
+        (117, 346, 0.55), (123, 352, 0.40), (116, 345, 0.30),
+        (205, 425, 0.20), (187, 411, 0.15),
+    ]
+    pts, vecs = [], []
+    for ir, il, w in pairs:
+        for side, i in (("right", ir), ("left", il)):
+            mul = _side_mul(side, asym, asym_side)
+            pts.append(L[i]); vecs.append([0.0, drop_px * w * mul])
+    for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + GROUPS["right_iris"] + GROUPS["left_iris"]
+              + [IDX["SUBNASALE"], IDX["NOSE_TIP"], IDX["MOUTH_R"], IDX["MOUTH_L"]]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw, w0=0.18)
+
+
+def _apply_lower_face_scale(d, X, Y, g, amt):
+    """Enlarge the lower face relative to the upper: jaw/chin move down and slightly out.
+
+    amt is a fraction of face width (0.03 ≈ modest heavy-lower-face look).
+    """
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pivot_y = g["subnasale"][1] if "subnasale" in g else g["nose_c"][1]
+    pts, vecs = [], []
+    # jawline + chin + mouth move down, more toward the chin; slight outward
+    for i in GROUPS["jawline"] + GROUPS["chin"] + GROUPS["lower_lip"] + GROUPS["upper_lip"]:
+        t = np.clip((L[i, 1] - pivot_y) / max(0.22 * fw, 1.0), 0.0, 1.5)
+        out = np.sign(L[i, 0] - cx)
+        pts.append(L[i])
+        vecs.append([out * amt * fw * 0.45 * t, amt * fw * t])
+    for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + [IDX["GLABELLA"], IDX["NOSE_TIP"],
+              IDX["SUBNASALE"], IDX["R_EAR"], IDX["L_EAR"]]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.13 * fw, w0=0.16)
+
+
+def _apply_double_chin(d, X, Y, g, amt_px):
+    """Submental bulge (double-chin / short-neck). Chin tip barely moves so the
+    under-chin tissue can drop and widen independently — that's what reads as a
+    double chin, including a heavier / obesity-level tail."""
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    chin = L[IDX["CHIN"]]
+    below = chin + np.array([0.0, 0.18 * fw])
+    lower = chin + np.array([0.0, 0.28 * fw])
+    pts, vecs = [], []
+    # chin tip almost stays; under-jaw points drop and flare
+    for i, wo, wd in ((152, 0.05, 0.12),          # chin tip: slight follow only
+                      (148, 0.28, 0.85), (377, 0.28, 0.85),
+                      (176, 0.50, 1.10), (400, 0.50, 1.10),
+                      (149, 0.55, 0.80), (378, 0.55, 0.80),
+                      (150, 0.35, 0.45), (379, 0.35, 0.45),
+                      (172, 0.30, 0.35), (397, 0.30, 0.35)):
+        out = np.sign(L[i, 0] - cx) or 1.0
+        pts.append(L[i])
+        vecs.append([out * amt_px * wo, amt_px * wd])
+    # virtual submental + neck control points (bulge + width)
+    for dx, dy, wo, wd in (
+        (-0.10, 0.00, 0.85, 1.25), (0.00, 0.00, 0.15, 1.45), (0.10, 0.00, 0.85, 1.25),
+        (-0.18, 0.02, 0.70, 0.95), (0.18, 0.02, 0.70, 0.95),
+        (-0.12, 0.10, 0.60, 1.10), (0.00, 0.12, 0.10, 1.20), (0.12, 0.10, 0.60, 1.10),
+    ):
+        pts.append(chin + np.array([dx * fw, (0.16 + dy) * fw]))
+        vecs.append([np.sign(dx) * amt_px * wo if dx else 0.0, amt_px * wd])
+    # anchors: mouth, nose, ears, gonion so the bulge stays under the jaw
+    for i in [IDX["LIP_LOW"], IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["SUBNASALE"],
+              IDX["NOSE_TIP"], IDX["R_EAR"], IDX["L_EAR"], 58, 288, 13, 14]:
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.14 * fw, w0=0.16)
+
+
+def _apply_lf_warp(d, X, Y, g, amt, seed=0):
+    """Small smooth random warp inside the face (diversity; not a beauty-direction flip)."""
+    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
+    fw, cx = g["fw"], g["cx"]
+    cy = g["eye_line"] + 0.18 * fw
+    n = int(rng.integers(5, 8))
+    for _ in range(n):
+        ang = float(rng.uniform(0, 2 * np.pi))
+        rad = float(rng.uniform(0.06, 0.40)) * fw
+        c = np.array([cx + rad * np.cos(ang) * 0.85,
+                      cy + rad * np.sin(ang) * 1.05])
+        vec = rng.normal(size=2)
+        nrm = float(np.linalg.norm(vec)) + 1e-8
+        vec = vec / nrm * amt * fw * float(rng.uniform(0.35, 1.0))
+        sx = float(rng.uniform(0.12, 0.22)) * fw
+        sy = float(rng.uniform(0.12, 0.22)) * fw
+        _translate(d, X, Y, c, vec, sx, sy)
+    # taper outside the face so the background barely moves
+    w = np.exp(-0.5 * (((X - cx) / (0.55 * fw)) ** 2 + ((Y - cy) / (0.62 * fw)) ** 2))
+    # re-weight only the increment is hard (we added in place). Apply a soft
+    # reduction outside by blending toward 0 with (1-w) * 0.7... skip; kernel
+    # Gaussians already decay. The face-window is implicit in blob placement.
+
+
+# Default co-occurrence weights for a "typical ordinary vs celebrity" shift.
+# Values are in the same units as each named type (fractions of fw or relative
+# scale). Signs follow the one-sided UGLY direction of DEFAULT_SPEC.
+# These are a hand-designed prior; replace with estimate_ordinary_dev.py output
+# (Attractive=1 vs Attractive=-1 landmark means) when that data is available.
+ORDINARY_COEFFS = {
+    "all": {
+        "eye_size": -0.055, "eye_opening": -0.045, "eye_distance": 0.016, "eye_tilt": 0.014,
+        "philtrum_length": 0.014, "midface_length": 0.016,
+        "nostril_width": 0.070, "nose_length": 0.016, "nose_tip_width": 0.090, "nose_bridge_width": 0.050,
+        "mouth_width": -0.055, "lips_thin": 0.090, "upper_lip_thin": 0.090, "mouth_corner_droop": 0.012,
+        "cheek_puff": 0.022, "cheek_drop": 0.016, "cheekbone_prominence": 0.018,
+        "lower_face_scale": 0.016, "double_chin": 0.016,
+        "forehead_height": -0.018, "jaw_width": 0.024, "chin_length": 0.016, "brow_eye_gap": -0.010,
+    },
+    "female": {
+        "jaw_width": 0.028, "chin_length": 0.020, "brow_eye_gap": -0.014,
+    },
+    "male": {
+        "jaw_width": -0.024, "chin_length": -0.020, "brow_eye_gap": 0.010,
+    },
+}
+
+_ORDINARY_PRIOR = None  # cached landmark-mean prior, loaded lazily
+
+
+def load_ordinary_prior(path=None):
+    """Load an estimated landmark-mean / PCA prior written by estimate_ordinary_dev.py.
+
+    Expected JSON: {gender: {"mean_dxy": [[dx,dy], ... 478], "pca": [{"scale": s, "dxy": ...}, ...]}}
+    Coordinates are in a 512 aligned crop (same convention as the generator).
+    """
+    global _ORDINARY_PRIOR
+    if path is None:
+        path = Path(__file__).with_name("ordinary_dev_prior.json")
+    path = Path(path)
+    if not path.is_file():
+        _ORDINARY_PRIOR = False
+        return None
+    import json
+    with open(path, encoding="utf-8") as f:
+        _ORDINARY_PRIOR = json.load(f)
+    return _ORDINARY_PRIOR
+
+
+def _apply_ordinary_dev(d, X, Y, g, amt, gender="", seed=0, pca_mix=None):
+    """Correlated bundle of ordinary-face deviations from a 'celebrity mean'.
+
+    Why this exists: independently sampled distortions don't look like real
+    non-celebrity faces, so a model trained on them under-recognises ordinary
+    unattractive faces as 'already distorted'. This type applies several
+    uglier-direction changes *together* (eyes smaller + philtrum longer +
+    heavier lower face + …), with mild random scale noise, optionally along
+    estimated (unattractive − attractive) landmark PCA modes.
+    """
+    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
+    gender = (gender or "all").lower()
+    if gender not in ("male", "female"):
+        gender = "all"
+
+    # --- optional data-driven landmark path ---
+    if _ORDINARY_PRIOR is None:
+        load_ordinary_prior()
+    prior = _ORDINARY_PRIOR if _ORDINARY_PRIOR else None
+    used_landmarks = False
+    if isinstance(prior, dict):
+        rec = prior.get(gender) or prior.get("all") or prior.get("female")
+        if rec and rec.get("mean_dxy"):
+            used_landmarks = True
+            _apply_ordinary_from_prior(d, X, Y, g, amt, rec, pca_mix, rng)
+
+    # --- always also apply the named correlated bundle (hand prior, or as a
+    # residual on top of a weak landmark prior). If a landmark prior was used,
+    # scale the bundle down so we don't double-count. ---
+    bundle_scale = 0.35 if used_landmarks else 1.0
+    coeffs = dict(ORDINARY_COEFFS["all"])
+    coeffs.update(ORDINARY_COEFFS.get(gender, {}))
+    for k in list(coeffs):
+        noise = 1.0 + 0.22 * float(np.clip(rng.normal(), -2, 2))
+        coeffs[k] = coeffs[k] * amt * bundle_scale * noise
+
+    fw = g["fw"]
+    # eyes (size / opening / distance / tilt) — reuse the same primitives
+    for side in ("right", "left"):
+        c, ew = g["eye_c"][side], g["eye_w"][side]
+        out = -1.0 if side == "right" else 1.0
+        if coeffs.get("eye_distance"):
+            _translate(d, X, Y, c, (out * coeffs["eye_distance"] * fw / 2, 0.0), 0.8 * ew, 0.7 * ew)
+        sc = coeffs.get("eye_size") or 0.0
+        if sc:
+            _scale_about(d, X, Y, c, 0.6 * sc, sc, 0.7 * ew, 0.7 * ew)
+        op = coeffs.get("eye_opening") or 0.0
+        if op:
+            _scale_about(d, X, Y, c, 0.15 * op, op, 0.65 * ew, 0.55 * ew)
+    if coeffs.get("eye_tilt"):
+        for side in ("right", "left"):
+            _apply_eye_tilt(d, X, Y, g, side, coeffs["eye_tilt"] * fw)
+    if coeffs.get("brow_eye_gap"):
+        _apply_brow_eye_gap(d, X, Y, g, coeffs["brow_eye_gap"] * fw)
+    if coeffs.get("nostril_width"):
+        nw = g["nose_w"]
+        nw_amt = abs(float(coeffs["nostril_width"]))
+        _scale_about(d, X, Y, g["nose_c"], nw_amt, 0.3 * nw_amt,
+                     0.65 * nw, 0.45 * nw)
+    if coeffs.get("nose_length"):
+        nw = g["nose_w"]
+        _translate(d, X, Y, g["nose_c"], (0.0, coeffs["nose_length"] * fw), 0.55 * nw, 0.60 * nw)
+    if coeffs.get("nose_tip_width"):
+        nw = g["nose_w"]
+        nt_amt = abs(float(coeffs["nose_tip_width"]))
+        _scale_about(d, X, Y, g["nose_tip"], nt_amt, 0.15 * nt_amt,
+                     0.38 * nw, 0.32 * nw)
+    if coeffs.get("nose_bridge_width"):
+        _apply_nose_bridge_width(d, X, Y, g, coeffs["nose_bridge_width"])
+    if coeffs.get("midface_length"):
+        _apply_midface(d, X, Y, g, coeffs["midface_length"] * fw)
+    if coeffs.get("philtrum_length"):
+        _apply_philtrum(d, X, Y, g, coeffs["philtrum_length"] * fw)
+    if coeffs.get("mouth_width"):
+        mw = g["mouth_w"]
+        _scale_about(d, X, Y, g["mouth_c"], coeffs["mouth_width"], 0.0, 1.0 * mw, 0.5 * mw)
+    if coeffs.get("lips_thin"):
+        lh = max(g["lip_h"], 0.02 * fw)
+        _scale_about(d, X, Y, g["lip_mid"], 0.12 * coeffs["lips_thin"], -coeffs["lips_thin"],
+                     0.75 * g["mouth_w"], 0.70 * lh)
+    if coeffs.get("upper_lip_thin"):
+        _apply_upper_lip_thin(d, X, Y, g, coeffs["upper_lip_thin"])
+    if coeffs.get("mouth_corner_droop"):
+        _apply_mouth_corner_droop(d, X, Y, g, coeffs["mouth_corner_droop"] * fw)
+    if coeffs.get("jaw_width") or coeffs.get("chin_length"):
+        _apply_lower_face(d, X, Y, g,
+                          jaw=coeffs.get("jaw_width") or 0.0,
+                          chin=coeffs.get("chin_length") or 0.0,
+                          cheek=0.0, asym=0.0, asym_side="left")
+    if coeffs.get("cheek_puff"):
+        _apply_cheek_puff(d, X, Y, g, coeffs["cheek_puff"])
+    if coeffs.get("cheek_drop"):
+        _apply_cheek_drop(d, X, Y, g, coeffs["cheek_drop"] * fw)
+    if coeffs.get("cheekbone_prominence"):
+        _apply_cheekbone_prominence(d, X, Y, g, coeffs["cheekbone_prominence"])
+    if coeffs.get("lower_face_scale"):
+        _apply_lower_face_scale(d, X, Y, g, coeffs["lower_face_scale"])
+    if coeffs.get("double_chin"):
+        _apply_double_chin(d, X, Y, g, coeffs["double_chin"] * fw)
+    if coeffs.get("forehead_height"):
+        # reuse the forehead block's geometry: hairline y-shift
+        H = forehead_points(g["L"], 0.5)
+        pts, vecs = list(H), []
+        cx, fw = g["cx"], g["fw"]
+        for pt in H:
+            lat = np.clip((abs(pt[0] - cx) / (fw / 2) - 0.35) / 0.5, 0, 1)
+            # same convention as build_field: vec_y = -forehead_height * fw  (neg height = hairline down)
+            vecs.append([0.0, -coeffs["forehead_height"] * fw * (1.0 - 0.35 * lat)])
+        for i in list(GROUPS["right_brow"]) + list(GROUPS["left_brow"]) + [33, 263, 133, 362]:
+            pts.append(g["L"][i]); vecs.append([0.0, 0.0])
+        _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.13 * fw, w0=0.2)
+
+
+
+def _ala_width(L):
+    """Nasal alar width (left-ala max x minus right-ala min x) in crop pixels."""
+    ra, la = L[list(GROUPS["right_ala"])], L[list(GROUPS["left_ala"])]
+    return float(la[:, 0].max() - ra[:, 0].min())
+
+
+def _sanitize_ala_dxy(dxy, L):
+    """Flip or zero horizontal landmark motions that would narrow the alae.
+
+    Used for data-driven ordinary_dev priors / PCA modes so a component that
+    shrinks the nostrils is never applied in that direction.
+    """
+    out = np.array(dxy, dtype=np.float64, copy=True)
+    ids = [i for i in list(GROUPS["right_ala"]) + list(GROUPS["left_ala"]) if i < min(len(out), len(L))]
+    if not ids:
+        return out
+    cx = float(0.5 * (L[ids, 0].min() + L[ids, 0].max()))
+    for i in ids:
+        # outward = away from the midline; inward horizontal motion is dropped (flipped to 0+outward)
+        if L[i, 0] <= cx:
+            if out[i, 0] > 0:      # person's right ala moving toward center
+                out[i, 0] = -out[i, 0]
+        else:
+            if out[i, 0] < 0:      # person's left ala moving toward center
+                out[i, 0] = -out[i, 0]
+    return out
+
+
+def _enforce_alae_non_narrowing(d, X, Y, g, size, tol=0.15):
+    """Final smooth correction: if the field would narrow the alae, flare them back.
+
+    Catches interactions (lf_warp, PCA residuals, stacked types) so every preset
+    keeps 콧볼 / nasal alae the same width or wider, never narrower.
+    Iterates because a single Gaussian kernel undershoots at the ala landmarks.
+    """
+    L = g["L"]
+    ids = [i for i in list(GROUPS["right_ala"]) + list(GROUPS["left_ala"]) if i < len(L)]
+    if not ids:
+        return d
+    nw = max(g["nose_w"], 1e-3)
+    w0 = _ala_width(L)
+
+    def current_width():
+        disp = sample_field(d.astype(np.float32), L[ids], size)
+        L2 = L.copy()
+        L2[ids] = L[ids] + disp
+        return _ala_width(L2)
+
+    for _ in range(6):
+        w1 = current_width()
+        if w1 >= w0 - tol:
+            return d
+        deficit = w0 - w1
+        # 1.5× boost offsets Gaussian falloff at the ala points (~0.6–0.8 weight).
+        half = 0.5 * deficit * 1.55
+        for side, sign in (("right_ala", -1.0), ("left_ala", 1.0)):
+            c = L[list(GROUPS[side])].mean(0)
+            _translate(d, X, Y, c, (sign * half, 0.0), 0.60 * nw, 0.50 * nw)
+    return d
+
+
+def _apply_ordinary_from_prior(d, X, Y, g, amt, rec, pca_mix, rng):
+    """Kernel-regress a dense field from a 478-d landmark displacement prior (in 512-px crop)."""
+    mean = np.asarray(rec["mean_dxy"], dtype=np.float64)
+    if mean.shape[0] < 400:
+        return
+    dxy = mean.copy()
+    pcs = rec.get("pca") or []
+    mix = list(pca_mix or [])
+    Lref = g["L"]
+    dxy = _sanitize_ala_dxy(dxy, Lref)
+    for k, pc in enumerate(pcs[:3]):
+        z = mix[k] if k < len(mix) else float(np.clip(rng.normal(), -2, 2))
+        arr = np.asarray(pc.get("dxy", pc), dtype=np.float64)
+        scale = float(pc.get("scale", 1.0))
+        if arr.shape != dxy.shape:
+            continue
+        arr = _sanitize_ala_dxy(arr, Lref)
+        trial = dxy + z * scale * arr
+        # if this signed mode would narrow the alae vs the mean-only field, flip it; reject if still narrower
+        w_base = _ala_width(Lref + _sanitize_ala_dxy(dxy, Lref)[:len(Lref)])
+        w_try = _ala_width(Lref + trial[:len(Lref)])
+        if w_try < w_base - 0.25:
+            z = -z
+            trial = dxy + z * scale * arr
+            w_try = _ala_width(Lref + trial[:len(Lref)])
+            if w_try < w_base - 0.25:
+                z = 0.0
+                trial = dxy
+        dxy = trial
+    # prior was computed at some crop size (default 512); scale to this face's crop
+    prior_size = float(rec.get("size", 512))
+    # amt is already a multiplier around 1; also scale px by current / prior size
+    # but landmarks in g are already in the current crop. Prior dxy is in prior crop px.
+    # After alignment both should be comparable if size matches. Rescale:
+    dxy = dxy * (g["L"].shape and 1.0)  # placeholders
+    # Use current fw vs prior fw if provided
+    if rec.get("fw"):
+        dxy = dxy * (g["fw"] / float(rec["fw"]))
+    else:
+        # assume prior crop size
+        # g landmarks are in `size` pixels; we don't have size here, use fw ratio only if fw given
+        pass
+    dxy = dxy * amt
+    L = g["L"]
+    # Never let a data-driven component narrow the alae: flip inward ala motion,
+    # and drop any PCA mode whose leftover effect would still shrink them.
+    dxy = _sanitize_ala_dxy(dxy, L)
+    if _ala_width(L + dxy[:len(L)]) < _ala_width(L) - 0.25:
+        # flip the whole residual ala block already ran; zero any remaining inward gap
+        dxy = _sanitize_ala_dxy(dxy, L)
+    # subsample control points (every k-th + key IDX) for a stable kernel
+    key = set(IDX.values())
+    for grp in GROUPS.values():
+        if isinstance(grp, (list, tuple)):
+            key.update(grp[:4])
+    ids = sorted(i for i in key if i < min(len(L), len(dxy)))
+    if len(ids) < 20:
+        ids = list(range(0, min(len(L), len(dxy)), 8))
+    pts = L[ids]
+    vecs = dxy[ids]
+    _kernel_reg(d, X, Y, pts, vecs, 0.10 * g["fw"], w0=0.20)
 
 
 def jacobian_det(d, size):
@@ -441,6 +1672,346 @@ def sample_field(d, pts, size):
     gy = ((pts[:, 1] + 0.5) / h - 0.5).astype(np.float32).reshape(-1, 1)
     out = cv2.remap(d.astype(np.float32), gx, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     return out.reshape(-1, 2)
+
+
+
+def face_features(g):
+    """Scalar shape cues (fractions of face width) used for realism clipping."""
+    L, fw = g["L"], max(g["fw"], 1e-6)
+    def vspan(ids):
+        ys = L[list(ids), 1]
+        return float(ys.max() - ys.min()) / fw
+    brow_y = 0.5 * (g["L"][GROUPS["right_brow"], 1].mean() + g["L"][GROUPS["left_brow"], 1].mean())
+    return dict(
+        eye_w=0.5 * (g["eye_w"]["right"] + g["eye_w"]["left"]) / fw,
+        eye_h=0.5 * (vspan(GROUPS["right_eye"]) + vspan(GROUPS["left_eye"])),
+        philtrum=g["philtrum_h"] / fw,
+        mouth_w=g["mouth_w"] / fw,
+        midface=abs(g["mouth_c"][1] - g["eye_line"]) / fw,
+        lip_h=g["lip_h"] / fw,
+        nose_w=g["nose_w"] / fw,
+        nose_len=abs(g["nose_tip"][1] - g["eye_line"]) / fw,
+        chin_len=abs(L[IDX["CHIN"], 1] - g["mouth_c"][1]) / fw,
+        jaw_gonion=abs(L[288, 0] - L[58, 0]) / fw,
+        brow_gap=abs(g["eye_line"] - brow_y) / fw,
+        forehead=abs(L[IDX["FOREHEAD_TOP"], 1] - g["eye_line"]) / fw,
+    )
+
+
+_REAL_PRIOR = None
+_REAL_PRIOR_CACHE = {}
+
+# Features measured in face-width units. Tight MediaPipe stds (nose tip, under-chin)
+# would otherwise cap the whole field. Floor keeps 2.75σ in a plausible millimetre
+# range, and double_chin is allowed a higher z so a heavy/obesity-level tail can show.
+MIN_CLIP_STD = 0.012
+FEATURE_SIGMA_BONUS = {"double_chin": 1.75}
+
+
+def _direction_prior_candidates(gender=""):
+    """Places we look for direction_prior_{gender}.json (CelebA ordinary stds)."""
+    here = Path(__file__).resolve().parent
+    cwd = Path.cwd()
+    g = gender if gender in ("male", "female") else "all"
+    names = [f"direction_prior_{g}.json"]
+    if g != "all":
+        names.append("direction_prior_all.json")
+    folders = [here, cwd, cwd / "fdlib", cwd / "face_distort" / "fdlib", here.parent]
+    seen, out = set(), []
+    for folder in folders:
+        for name in names:
+            cand = folder / name
+            key = str(cand.resolve()) if cand.exists() else str(cand)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(cand)
+    return out
+
+
+def load_real_prior(path=None, gender=""):
+    """Feature mean/std for realism clipping.
+
+    Prefers CelebA ordinary stds in direction_prior_{gender}.json (written by
+    estimate_ordinary_dev.py). Falls back to the bundled 29-portrait prior.
+    """
+    global _REAL_PRIOR
+    cache_key = (str(path or ""), gender or "")
+    if cache_key in _REAL_PRIOR_CACHE:
+        rec = _REAL_PRIOR_CACHE[cache_key]
+        _REAL_PRIOR = rec
+        return rec if rec else None
+
+    def _store(prior):
+        global _REAL_PRIOR
+        _REAL_PRIOR_CACHE[cache_key] = prior
+        _REAL_PRIOR = prior
+        return prior
+
+    import json
+    if path:
+        path = Path(path)
+        if path.is_file():
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+            prior = _prior_from_direction_rec(rec) or rec
+            if isinstance(prior, dict):
+                prior["_path"] = str(path)
+            return _store(prior)
+        return _store(False)
+
+    for cand in _direction_prior_candidates(gender):
+        if not cand.is_file():
+            continue
+        with open(cand, encoding="utf-8") as f:
+            rec = json.load(f)
+        prior = _prior_from_direction_rec(rec)
+        if prior:
+            prior["_path"] = str(cand)
+            return _store(prior)
+        # file existed but wasn't a direction JSON — keep looking
+
+    path = Path(__file__).resolve().parent / "real_face_prior.json"
+    if not path.is_file():
+        return _store(False)
+    with open(path, encoding="utf-8") as f:
+        rec = json.load(f)
+    # 29-portrait stds are tight; leave clip_std = raw std (n_sigma is 2.75 now)
+    for k, v in rec.items():
+        if isinstance(v, dict) and "std" in v:
+            v["clip_std"] = float(v["std"])
+    rec["_path"] = str(path)
+    rec["inflate"] = 1.0
+    rec["source"] = "bundled_29_portraits"
+    rec["n"] = rec.get("n", 29)
+    return _store(rec)
+
+
+def _prior_from_direction_rec(rec):
+    """Build a clip prior {feature: {mean, std, clip_std}} from a direction JSON."""
+    if not isinstance(rec, dict):
+        return None
+    comp = None
+    if "comparisons" in rec:
+        key = rec.get("primary") or "attractive_vs_ordinary"
+        comp = (rec.get("comparisons") or {}).get(key)
+    elif any(isinstance(v, dict) and "mean_ordinary" in v for v in rec.values()):
+        comp = rec
+    if not comp:
+        return None
+    prior = {"n": rec.get("n_ordinary") or rec.get("n", 0), "source": rec.get("source", "direction_prior")}
+    seen = set()
+    for _param, v in comp.items():
+        if not isinstance(v, dict) or not v.get("feature"):
+            continue
+        feat = v["feature"]
+        if feat in seen:
+            continue
+        mo = v.get("mean_ordinary")
+        so = v.get("std_ordinary")
+        if mo is None or so is None or float(so) <= 0:
+            continue
+        seen.add(feat)
+        prior[feat] = dict(mean=float(mo), std=float(so), clip_std=float(so),
+                           mean_attractive=v.get("mean_attractive"))
+    return prior if len(seen) >= 4 else None
+
+
+def feature_zmax(g, prior=None, n_sigma=2.5):
+    """Max |z| of face_features(g) under the real-face prior. Returns (zmax, detail)."""
+    global _REAL_PRIOR
+    if prior is None:
+        if _REAL_PRIOR is None:
+            load_real_prior()
+        prior = _REAL_PRIOR if _REAL_PRIOR else None
+    if not prior:
+        return 0.0, {}
+    try:
+        from .directions import shape_features as _shape_features
+        feats = _shape_features(g)
+    except Exception:
+        feats = face_features(g)
+    zmax, detail = 0.0, {}
+    for k, v in feats.items():
+        rec = prior.get(k) or {}
+        raw = float(rec.get("clip_std") or rec.get("std") or 0)
+        if raw <= 0:
+            continue  # no prior for this feature — do not invent a 1e-6 std
+        std = max(raw, MIN_CLIP_STD)
+        mu = float(rec.get("mean", v))
+        z = abs(v - mu) / std
+        detail[k] = round(float(z), 3)
+        if z > zmax:
+            zmax = float(z)
+    return zmax, detail
+
+
+def clip_field_to_real_range(d, g, lm, size, n_sigma=2.5, prior=None,
+                             only_features=None, ignore_features=None):
+    """Uniformly scale `d` so the warped face stays in a realistic feature range.
+
+    Per feature the allowed |z| is max(n_sigma + bonus, z_original) plus a
+    small slack. A feature that does not get worse than the original (plus
+    slack) is never a reason to shrink the whole field.
+
+    `only_features`: if set, only these shape-feature names can trigger a clip.
+    `ignore_features`: these names never trigger a clip (e.g. so a strong eye
+    warp is not scaled down just because nose width already sat near the cap).
+    Returns (d_scaled, scale, info).
+    """
+    if not n_sigma or n_sigma <= 0:
+        return d, 1.0, {"zmax": None, "clipped": False}
+    z0, det0 = feature_zmax(g, prior=prior, n_sigma=n_sigma)
+    slack = 0.20  # σ; numerical + tiny coupled movement
+    only = set(only_features) if only_features else None
+    ignore = set(ignore_features or ())
+
+    def _ok(name):
+        if name in ignore:
+            return False
+        if only is not None and name not in only:
+            return False
+        return True
+
+    def _violation(scale):
+        lm2 = lm + sample_field(d * scale, lm, size)
+        z, detail = feature_zmax(face_geometry(lm2), prior=prior, n_sigma=n_sigma)
+        worst = 0.0
+        worst_k = None
+        for k, zw in detail.items():
+            if not _ok(k):
+                continue
+            z_orig = float(det0.get(k, 0.0))
+            if float(zw) <= z_orig + slack:
+                continue
+            allowed = max(float(n_sigma) + FEATURE_SIGMA_BONUS.get(k, 0.0), z_orig) + slack
+            ratio = float(zw) / allowed if allowed > 1e-9 else 0.0
+            if ratio > worst:
+                worst, worst_k = ratio, k
+        return worst, z, detail, worst_k
+
+    worst1, z1, det1, k1 = _violation(1.0)
+    if worst1 <= 1.0:
+        return d, 1.0, {"zmax": round(z1, 3), "clipped": False, "detail": det1,
+                        "z_orig": round(z0, 3), "worst_feat": k1}
+    lo, hi = 0.08, 1.0
+    best_det, best_k = det1, k1
+    for _ in range(8):
+        mid = 0.5 * (lo + hi)
+        worst, z, det, wk = _violation(mid)
+        if worst <= 1.0:
+            lo, best_det, best_k = mid, det, wk
+        else:
+            hi = mid
+    worst, z, det, wk = _violation(lo)
+    scale = float(lo)
+    if scale < 0.30:
+        scale = float(np.clip(1.0 / max(worst1, 1e-6), 0.40, 0.95))
+        worst, z, det, wk = _violation(scale)
+        best_det, best_k = det, wk
+    return (d * scale).astype(np.float32), scale, {
+        "zmax": round(float(z), 3), "clipped": True, "scale": round(float(scale), 3),
+        "zmax_before": round(z1, 3), "z_orig": round(z0, 3),
+        "violation_before": round(float(worst1), 3), "detail": best_det,
+        "worst_feat": best_k or k1,
+    }
+
+
+# Groups used by build_and_clip_grouped so a strong eye / mid-face-length /
+# asymmetry warp is not globally scaled down by a tight nose-width or jaw cap
+# (and conversely, raising those axes does not shrink the jaw/alae field).
+LENGTH_KEYS = frozenset({
+    "nose_length", "philtrum_length", "chin_length", "midface_length",
+    "lower_face_scale", "nose_vertical", "mouth_vertical",
+})
+EMPH_KEYS = frozenset({
+    "eye_width", "eye_opening", "eye_size", "eye_height", "eye_tilt",
+    "eye_tilt_asym", "eye_distance", "eye_vertical",
+    "eye_asym_shift", "eye_asym_scale", "eye_asym_opening",
+    "nose_deviate", "nose_ala_asym",
+    "brow_height_asym", "mouth_corner_asym", "chin_shift",
+})
+LENGTH_FEATS = frozenset({
+    "nose_len", "philtrum", "chin_len", "midface", "lower_face", "nose_y", "mouth_y",
+})
+EMPH_FEATS = frozenset({
+    "eye_w", "eye_h", "eye_dist", "eye_tilt", "eye_y",
+})
+
+
+def _params_for_keys(P, keys):
+    """Copy of P with numeric distortion amounts zeroed except `keys` (flags kept)."""
+    keep = set(keys)
+    Q = dict(P)
+    skip = {
+        "active", "reversed", "force_sign", "sample_all", "gender", "ordinary_pca",
+        "lf_warp_seed", "severity", "force_ala_widen", "bilat_asym", "cheek_puff_asym",
+        "field_scale",
+    }
+    for k, v in list(Q.items()):
+        if k in skip or k.endswith("_side") or k.endswith("_seed"):
+            continue
+        if isinstance(v, (int, float, np.integer, np.floating)) and k not in keep:
+            Q[k] = 0.0
+    return Q
+
+
+def build_and_clip_grouped(g, P, lm, size, G, fh_factor, n_sigma, prior=None):
+    """Build three fields (core / mid-lower length / eyes+asymmetry), clip each
+    against its own feature set, and add them. Returns (d, rscale_info, info).
+
+    `rscale` is a convenience scalar (min of the three group scales) for logs.
+    """
+    active = list(P.get("active") or [k for k, v in P.items()
+                                      if isinstance(v, (int, float, np.floating)) and v])
+    core_keys = [k for k in active if k not in LENGTH_KEYS and k not in EMPH_KEYS]
+    length_keys = [k for k in active if k in LENGTH_KEYS]
+    emph_keys = [k for k in active if k in EMPH_KEYS]
+    n_sigma = float(n_sigma or 0)
+
+    def _one(keys, only, ignore, nsig):
+        if not keys:
+            return None, 1.0, {}
+        d = build_field(g, _params_for_keys(P, keys), size, G, fh_factor)
+        if n_sigma > 0:
+            d, sc, info = clip_field_to_real_range(
+                d, g, lm, size, n_sigma=nsig, prior=prior,
+                only_features=only, ignore_features=ignore)
+        else:
+            sc, info = 1.0, {"clipped": False}
+        return d.astype(np.float32), float(sc), info
+
+    d0, s0, i0 = _one(core_keys, None, LENGTH_FEATS | EMPH_FEATS, n_sigma)
+    d1, s1, i1 = _one(length_keys, LENGTH_FEATS, EMPH_FEATS, n_sigma + 0.25)
+    d2, s2, i2 = _one(emph_keys, EMPH_FEATS, LENGTH_FEATS, n_sigma + 0.50)
+
+    parts = [d for d in (d0, d1, d2) if d is not None]
+    if not parts:
+        G = G or size // 2
+        d = np.zeros((G, G, 2), np.float32)
+    else:
+        d = parts[0].copy()
+        for p_ in parts[1:]:
+            d += p_
+    scales = [s for s, dd in ((s0, d0), (s1, d1), (s2, d2)) if dd is not None]
+    rscale = float(min(scales) if scales else 1.0)
+    zmaxes = [i.get("zmax") for i in (i0, i1, i2) if i.get("zmax") is not None]
+    info = {
+        "clipped": bool(i0.get("clipped") or i1.get("clipped") or i2.get("clipped")),
+        "scale": round(rscale, 3),
+        "rscale_core": round(s0, 3),
+        "rscale_length": round(s1, 3),
+        "rscale_emph": round(s2, 3),
+        "zmax": None if not zmaxes else round(float(max(zmaxes)), 3),
+        "z_orig": i0.get("z_orig"),
+        "worst_feat": i2.get("worst_feat") or i1.get("worst_feat") or i0.get("worst_feat"),
+        "core": {k: i0.get(k) for k in ("clipped", "scale", "worst_feat", "zmax", "violation_before")},
+        "length": {k: i1.get(k) for k in ("clipped", "scale", "worst_feat", "zmax", "violation_before")},
+        "emph": {k: i2.get(k) for k in ("clipped", "scale", "worst_feat", "zmax", "violation_before")},
+    }
+    return d.astype(np.float32), rscale, info
+
+
 
 
 def apply_pull_map(img_ws, u, size, ss, interp=cv2.INTER_LANCZOS4):

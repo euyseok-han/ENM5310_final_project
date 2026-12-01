@@ -16,10 +16,15 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-# allow `python train/train.py` from the project root (or from train/)
+# Make `python train/train.py` resolve the `train` PACKAGE, not this file.
+# Running a script puts its directory first on sys.path, which shadows the package
+# (especially if PYTHONPATH already contains the project root).
 _ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+_HERE = Path(__file__).resolve().parent
+sys.path = [p for p in sys.path if Path(p).resolve() != _HERE]
+if str(_ROOT) in sys.path:
+    sys.path.remove(str(_ROOT))
+sys.path.insert(0, str(_ROOT))
 
 import torch
 from torch.optim import AdamW
@@ -45,9 +50,9 @@ def _deep_update(a, b):
 
 
 def load_cfg(args):
-    cfg = yaml.safe_load(open(Path(__file__).with_name("config.yaml")))
+    cfg = yaml.safe_load(open(Path(__file__).with_name("config.yaml"), encoding="utf-8"))
     if args.config:
-        _deep_update(cfg, yaml.safe_load(open(args.config)))
+        _deep_update(cfg, yaml.safe_load(open(args.config, encoding="utf-8")))
     # CLI overrides (None means "leave yaml as-is")
     if args.data: cfg["data"]["root"] = args.data
     if args.out: cfg["out"] = args.out
@@ -56,7 +61,10 @@ def load_cfg(args):
     if args.epochs is not None: cfg["train"]["epochs"] = args.epochs
     if args.steps is not None: cfg["train"]["steps"] = args.steps
     if args.lr is not None: cfg["train"]["lr"] = args.lr
-    if args.workers is not None: cfg["train"]["workers"] = args.workers
+    if args.workers is not None:
+        cfg["train"]["workers"] = args.workers
+    elif sys.platform == "win32":
+        cfg["train"]["workers"] = 0
     if args.device: cfg["device"] = args.device
     if args.model: cfg["model"]["type"] = args.model
     if args.base_ch: cfg["model"]["base_ch"] = args.base_ch
@@ -64,7 +72,9 @@ def load_cfg(args):
     if args.landmark_cond is not None: cfg["model"]["landmark_cond"] = args.landmark_cond
     if args.max_disp: cfg["model"]["max_disp"] = args.max_disp
     if args.resume: cfg["resume"] = args.resume
-    if args.amp: cfg["train"]["amp"] = args.amp
+    if getattr(args, "init", None): cfg["init"] = args.init
+    if args.amp is not None: cfg["train"]["amp"] = args.amp
+    if args.gender: cfg["data"]["gender"] = args.gender
     if args.perc is not None: cfg["loss"]["perc"] = args.perc
     if args.identity is not None: cfg["loss"]["identity"] = args.identity
     if args.no_flip: cfg["data"]["flip_p"] = 0.0
@@ -72,6 +82,8 @@ def load_cfg(args):
     if args.log_every is not None: cfg["train"]["log_every"] = args.log_every
     if args.val_every is not None: cfg["train"]["val_every"] = args.val_every
     if args.vis_every is not None: cfg["train"]["vis_every"] = args.vis_every
+    if getattr(args, "patience", None) is not None:
+        cfg["train"]["patience"] = args.patience
     return cfg
 
 
@@ -139,8 +151,14 @@ def build_argparser():
     ap.add_argument("--no-refine", dest="refine", action="store_false")
     ap.add_argument("--landmark-cond", dest="landmark_cond", action="store_true", default=None)
     ap.add_argument("--no-landmark-cond", dest="landmark_cond", action="store_false")
-    ap.add_argument("--resume", default=None)
-    ap.add_argument("--amp", default=None, help="auto|on|off")
+    ap.add_argument("--resume", default=None,
+                    help="resume optimizer, scheduler, and step from a checkpoint")
+    ap.add_argument("--init", default=None,
+                    help="load model weights only (fresh optimizer/step); e.g. --init runs/flow_female_2k/best.pt")
+    ap.add_argument("--amp", nargs="?", const="on", default=None,
+                    help="bare --amp (or --amp on|1) enables AMP; --amp 0|off disables; default is YAML auto")
+    ap.add_argument("--gender", choices=["male", "female", "all"], default=None,
+                    help="filter manifest.csv by the gender column written by generate_dataset.py")
     ap.add_argument("--perc", type=float, default=None)
     ap.add_argument("--identity", type=float, default=None)
     ap.add_argument("--no-flip", action="store_true")
@@ -148,6 +166,10 @@ def build_argparser():
     ap.add_argument("--log-every", type=int, default=None)
     ap.add_argument("--val-every", type=int, default=None)
     ap.add_argument("--vis-every", type=int, default=None)
+    ap.add_argument("--patience", type=int, default=None,
+                    help="stop after this many epochs without a new val-best PSNR (0=off). "
+                         "Recommended: --epochs 60 --patience 8. best.pt is always the val-best. "
+                         "LR already uses warmup + cosine annealing.")
     return ap
 
 
@@ -159,8 +181,8 @@ def main():
     use_amp = amp_enabled(device, cfg["train"].get("amp", "auto"))
     out_dir = Path(cfg["out"])
     (out_dir / "samples").mkdir(parents=True, exist_ok=True)
-    yaml.safe_dump(cfg, open(out_dir / "config.yaml", "w"), sort_keys=False)
-    print(f"device={device} amp={use_amp} out={out_dir}")
+    yaml.safe_dump(cfg, open(out_dir / "config.yaml", "w", encoding="utf-8"), sort_keys=False)
+    print(f"device={device} amp={use_amp} workers={cfg['train']['workers']} gender={cfg['data'].get('gender', 'all')} out={out_dir}")
 
     size = int(cfg["data"]["size"])
     # scale max_disp if the user left the 256-px default but trains at another size
@@ -180,7 +202,8 @@ def main():
                use_heatmaps=bool(cfg["model"].get("landmark_cond")),
                flip_p=float(cfg["data"]["flip_p"]), color_jitter=float(cfg["data"]["color_jitter"]),
                include_identity=bool(cfg["data"].get("include_identity", True)),
-               heatmap_sigma=float(cfg["data"].get("heatmap_sigma", 3.0)))
+               heatmap_sigma=float(cfg["data"].get("heatmap_sigma", 3.0)),
+               gender=cfg["data"].get("gender", "all"))
     bs, nw = int(cfg["train"]["batch"]), int(cfg["train"]["workers"])
     train_loader = make_loader(cfg["data"]["root"], "train", batch=bs, workers=nw, **dkw)
     try:
@@ -221,13 +244,38 @@ def main():
         start_step, start_epoch = int(ck.get("step", 0)), int(ck.get("epoch", 0))
         best = ck.get("best", best)
         print(f"resumed {cfg['resume']} at step {start_step}")
+    elif cfg.get("init"):
+        ck = torch.load(cfg["init"], map_location=device, weights_only=False)
+        state = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        print(f"initialized weights from {cfg['init']} (optimizer/step start fresh)"
+              f"; missing={len(missing)} unexpected={len(unexpected)}")
 
     writer = SummaryWriter(str(out_dir / "tb"))
     step = start_step
     t0 = time.time()
     model.train()
     stop = False
+    patience = int(cfg["train"].get("patience") or 0)
+    epochs_no_improve = 0
+    if patience and val_loader is None:
+        print("warning: --patience is set but there is no val split; early stopping disabled")
+        patience = 0
+    elif patience:
+        print(f"early stopping: patience={patience} epochs without val PSNR improve "
+              f"(best.pt = val-best; cosine LR over {epochs} epochs)")
+
+    def _consider_best(mets, epoch_for_ckpt):
+        nonlocal best
+        if mets.get("psnr", -1e9) > best.get("psnr", -1e9):
+            best = dict(mets)
+            save_ckpt(out_dir / "best.pt", model, opt, sched, step, epoch_for_ckpt, cfg, best)
+            print(f"  new best PSNR {best['psnr']:.3f} dB  -> {out_dir / 'best.pt'}")
+            return True
+        return False
+
     for epoch in range(start_epoch, epochs):
+        improved_this_epoch = False
         for batch in train_loader:
             batch = _move(batch, device)
             opt.zero_grad(set_to_none=True)
@@ -274,10 +322,8 @@ def main():
                 print("  val " + " ".join(f"{k}={v:.4f}" for k, v in mets.items()))
                 for k, v in mets.items():
                     writer.add_scalar(f"val/{k}", v, step)
-                if mets.get("psnr", -1e9) > best["psnr"]:
-                    best = dict(mets)
-                    save_ckpt(out_dir / "best.pt", model, opt, sched, step, epoch, cfg, best)
-                    print(f"  new best PSNR {best['psnr']:.3f} dB")
+                if _consider_best(mets, epoch):
+                    improved_this_epoch = True
 
             if int(cfg["train"].get("save_every") or 0) and step % int(cfg["train"]["save_every"]) == 0:
                 save_ckpt(out_dir / "last.pt", model, opt, sched, step, epoch, cfg, best)
@@ -286,16 +332,30 @@ def main():
                 stop = True
                 break
         save_ckpt(out_dir / "last.pt", model, opt, sched, step, epoch + 1, cfg, best)
-        if val_loader is not None and not int(cfg["train"].get("val_every") or 0):
+        if val_loader is not None:
+            # always validate at end of epoch so patience is epoch-based and
+            # best.pt tracks the val-best even when val_every is also set
             mets = run_val(model, val_loader, device, use_amp, lpips_net, id_net)
             print("  val " + " ".join(f"{k}={v:.4f}" for k, v in mets.items()))
-            if mets.get("psnr", -1e9) > best.get("psnr", -1e9):
-                best = dict(mets)
-                save_ckpt(out_dir / "best.pt", model, opt, sched, step, epoch + 1, cfg, best)
+            for k, v in mets.items():
+                writer.add_scalar(f"val/{k}", v, step)
+            if _consider_best(mets, epoch + 1):
+                improved_this_epoch = True
+            if improved_this_epoch:
+                epochs_no_improve = 0
+            else:
+                epochs_no_improve += 1
+                print(f"  no val PSNR improve ({epochs_no_improve}"
+                      f"{'/' + str(patience) if patience else ''})")
+                if patience and epochs_no_improve >= patience:
+                    print(f"early stopping at epoch {epoch + 1}: no val PSNR improve "
+                          f"for {patience} epochs. best={best}  ckpt={out_dir / 'best.pt'}")
+                    stop = True
         if stop:
             break
     writer.close()
-    print(f"done. steps={step}  best={best}  ckpt={out_dir/'last.pt'}")
+    print(f"done. steps={step}  best={best}  ckpt={out_dir/'last.pt'}  "
+          f"val-best={out_dir/'best.pt'}")
 
 
 if __name__ == "__main__":

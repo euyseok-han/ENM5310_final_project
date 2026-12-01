@@ -22,6 +22,7 @@ def main():
     ap.add_argument("--thumb", type=int, default=256)
     ap.add_argument("--zsig", type=float, default=2.0, help="how many sigma to apply")
     ap.add_argument("--cols", type=int, default=5)
+    ap.add_argument("--gender", choices=["male", "female", "all"], default="all")
     a = ap.parse_args()
     mesh = FaceMesh()
     cfg = dict(size=a.size, supersample=2, eye_dist=0.25, eye_y=0.40, max_yaw=1, max_pad=0.5)
@@ -33,8 +34,9 @@ def main():
     g = D.face_geometry(lm)
     T = a.thumb
     cells = [label(cv2.resize(al["crop"], (T, T), interpolation=cv2.INTER_AREA), "GT (aligned)")]
-    for name, s in D.DEFAULT_SPEC.items():
-        P = {k: 0.0 for k in D.DEFAULT_SPEC}
+    spec = D.spec_for_gender(a.gender)
+    for name, s in spec.items():
+        P = {k: 0.0 for k in spec}
         P["eye_asym_side"] = "left"
         P["eye_tilt_side"] = "left"
         P["face_asym_side"] = "left"

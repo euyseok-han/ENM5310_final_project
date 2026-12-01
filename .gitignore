@@ -3,8 +3,8 @@ dataset/
 dataset_*/
 
 # Raw image data (large)
-CelebAMask-HQ/
-celeb_images/
+infer_input/
+infer_output/
 
 # Training outputs
 runs/

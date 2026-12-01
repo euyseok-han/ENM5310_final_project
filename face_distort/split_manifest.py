@@ -16,12 +16,12 @@ def main():
     ap.add_argument("--ratios", type=float, nargs=3, default=[0.8, 0.1, 0.1], metavar=("TRAIN", "VAL", "TEST"))
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
-    with open(a.manifest) as f:
+    with open(a.manifest, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     sp = assign_splits([r["identity_id"] for r in rows], a.ratios, a.seed)
     for r in rows:
         r["split"] = sp[r["identity_id"]]
-    with open(a.manifest, "w", newline="") as f:
+    with open(a.manifest, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)

@@ -78,7 +78,8 @@ def main():
     ap.add_argument("--thumb", type=int, default=256)
     a = ap.parse_args()
     ds = a.dataset
-    rows = list(csv.DictReader(open(os.path.join(ds, "manifest.csv"))))
+    os.makedirs(a.out_dir, exist_ok=True)
+    rows = list(csv.DictReader(open(os.path.join(ds, "manifest.csv"), encoding="utf-8")))
     by_gt = {}
     for r in rows:
         by_gt.setdefault(r["gt_id"], []).append(r)
@@ -100,7 +101,7 @@ def main():
         dcells = [label(np.zeros_like(y) + 40, "|x-y| x4")]
         for r in dist + ident:
             x = rd(r["x_path"])
-            m = json.load(open(os.path.join(ds, r["meta_path"])))
+            m = json.load(open(os.path.join(ds, r["meta_path"]), encoding="utf-8"))
             txt = ("identity pair" if r["kind"] == "identity" else f"sev {m['params']['severity']:.2f} {r['active'].replace('|',',')[:44]}")
             cells.append(label(x, txt, 0.36))
             df = np.clip(np.abs(x.astype(np.float32) - y.astype(np.float32)) * 4, 0, 255).astype(np.uint8)

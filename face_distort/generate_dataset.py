@@ -19,12 +19,13 @@ from tqdm import tqdm
 
 from fdlib import distortions as D
 from fdlib import pipeline as PL
+from fdlib.attributes import find_attr_file, gender_of, load_attr_file, lookup
 from fdlib.landmarks import GROUPS, ensure_model
 from fdlib.split import assign_splits
 
 EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 FIELDS = ["sample_id", "gt_id", "identity_id", "kind", "k", "x_path", "y_path", "meta_path",
-          "flow_path", "active", "severity", "split"]
+          "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale"]
 
 
 def list_images(root):
@@ -39,7 +40,7 @@ def list_images(root):
 def load_identity_map(path):
     """Lines 'filename identity' (CelebA identity_CelebA.txt) or CSV 'filename,identity'."""
     m = {}
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             parts = line.replace(",", " ").split()
             if len(parts) >= 2 and not line.startswith("#"):
@@ -53,7 +54,7 @@ def build_parser():
     ap.add_argument("--input", required=True, help="dir with celeb GT images (searched recursively)")
     ap.add_argument("--output", required=True)
     ap.add_argument("-k", "--k", type=int, default=5, help="distorted variants per GT image")
-    ap.add_argument("--id-fraction", type=float, default=0.10,
+    ap.add_argument("--id-fraction", type=float, default=0.05,
                     help="fraction of ALL pairs that are identity pairs (x=y, no geometric change)")
     ap.add_argument("--size", type=int, default=512, help="output crop size (square)")
     ap.add_argument("--supersample", type=int, default=2,
@@ -62,15 +63,60 @@ def build_parser():
     ap.add_argument("--eye-y", type=float, default=0.40, help="eye-midpoint height / crop size")
     ap.add_argument("--max-yaw", type=float, default=0.30, help="skip if |yaw ratio| above (0 = frontal)")
     ap.add_argument("--max-pad", type=float, default=0.15, help="skip if crop leaves the image by more than this fraction")
-    ap.add_argument("--severity", default="mixed",
-                    help="low|mild|medium|high|mixed|<float>. low/mild≈이전 기본 강도, mixed=×U[0.65,1.40]")
+    ap.add_argument("--severity", default="natural",
+                    help="natural|mixed|dramatic|ugly|low|mild|medium|high|<float>. "
+                         "natural (권장): 모든 유형을 매 샘플에 걸되 세기는 대부분 작고, "
+                         "합쳐도 실제 사람처럼 보이게 2.75σ로 자릅니다. "
+                         "natural은 샘플마다 전체 세기 티어(거의/조금/많이=update7)를 고릅니다. "
+                         "목표는 많이 왜곡하는 게 아니라 덜 매력적이면서 있을 법한 얼굴입니다. "
+                         "방향은 update3 한쪽(눈 작아짐, 콧볼 넓어짐 등).")
     ap.add_argument("--p-scale", type=float, default=1.0, help="multiplier for all distortion probabilities")
-    ap.add_argument("--min-active", type=int, default=2, help="minimum number of distortions per distorted sample")
-    ap.add_argument("--max-active", type=int, default=6, help="maximum number of distortions per distorted sample")
+    ap.add_argument("--min-active", type=int, default=None,
+                    help="subset 방식일 때만 사용 (natural/ugly는 기본으로 전부 적용하므로 무시)")
+    ap.add_argument("--max-active", type=int, default=None,
+                    help="subset 방식일 때만 사용 (natural/ugly는 기본으로 전부 적용하므로 무시)")
+    ap.add_argument("--no-sample-all", action="store_true",
+                    help="natural/ugly에서도 예전처럼 n개만 고르게 함")
+    ap.add_argument("--sigma-scale", type=float, default=None,
+                    help="전체 왜곡 세기 배율 (기본: natural 0.30, ugly 1.10, 그 외 1.0). "
+                         "합친 결과가 과하면 realism-clip이 더 줄입니다.")
+    ap.add_argument("--no-tiers", action="store_true",
+                    help="natural의 샘플 전체 세기 티어(거의/조금/많이)를 끄고 전부 update7 세기로 둠")
+    ap.add_argument("--tier-probs", nargs=3, type=float, default=None,
+                    metavar=("ALMOST", "SLIGHT", "STRONG"),
+                    help="almost/slight/strong 비율 (기본 1/3 1/3 1/3). 합이 1이 아니면 정규화")
+    ap.add_argument("--tier-scales", nargs=3, default=None,
+                    metavar=("ALMOST", "SLIGHT", "STRONG"),
+                    help="각 티어 배율 범위 lo,hi (기본 0.12,0.28 0.45,0.70 0.97,1.03). "
+                         "strong≈1.0이 update7과 동일")
+    ap.add_argument("--gender", choices=["male", "female", "all"], default="all",
+                    help="CelebA Male 속성으로 필터하고, 성별별 왜곡 방향을 씁니다. "
+                         "attr 파일이 없어도 폴더가 이미 나뉘어 있으면 이 값으로 태그만 붙입니다.")
+    ap.add_argument("--attr-file", default=None,
+                    help="CelebAMask-HQ\\CelebAMask-HQ-attribute-anno.txt 또는 list_attr_celeba.txt. "
+                         "파일은 CelebAMask-HQ 폴더 안에 있습니다. 생략하면 input/상위 폴더에서 자동 탐색합니다.")
     ap.add_argument("--spec", default=None,
                     help="JSON file overriding DEFAULT_SPEC, or the preset name 'mild' (older 11-type milder spec)")
     ap.add_argument("--fh-factor", type=float, default=0.5, help="hairline extrapolation (x glabella->oval-top)")
     ap.add_argument("--min-jac", type=float, default=0.5, help="min Jacobian determinant; field is shrunk if violated")
+    ap.add_argument("--realism-clip", type=float, default=None,
+                    help="왜곡된 얼굴형이 실제 얼굴 분포 nσ 안에 있도록 필드를 줄임 "
+                         "(기본: natural/ugly 2.75σ of CelebA ordinary (or bundled prior), 그 외 2.5; 0=끄기). "
+                         "direction_prior_{gender}.json이 있으면 그 ordinary 표준편차를 씁니다.")
+    ap.add_argument("--reverse-frac", type=float, default=0.0,
+                    help="한쪽 방향 왜곡을 반대로 걸 확률 (기본 0). 예전에 쓰던 0.2는 --reverse-frac 0.2.")
+    ap.add_argument("--reverse-scale", type=float, default=0.5,
+                    help="magnitude multiplier for reversed (opposite-direction) samples")
+    ap.add_argument("--force-sign", nargs="*", default=[],
+                    help="lock signs regardless of the direction JSON, e.g. "
+                         "nostril_width=+ eye_size=-  (default: none, even if a prior is present)")
+    ap.add_argument("--direction-prior", default=None,
+                    help="path to direction_prior_{gender}.json from estimate_ordinary_dev.py "
+                         "(default: fdlib/direction_prior_{gender}.json if present). "
+                         "Signs are applied only with --use-direction-prior; otherwise the file is used only for realism-clip stats.")
+    ap.add_argument("--use-direction-prior", action="store_true",
+                    help="왜곡 방향을 CelebA Attractive±1 데이터 prior로 바꿈 "
+                         "(기본은 update3 수작업 방향: 눈 작아짐, 콧볼 넓어짐, 성별별 턱/눈썹).")
     ap.add_argument("--interp", choices=["lanczos4", "cubic"], default="lanczos4")
     g = ap.add_argument_group("blur / resampling-shortcut handling")
     g.add_argument("--gt-resample", dest="gt_resample", action="store_true", default=True,
@@ -97,28 +143,169 @@ def build_parser():
     return ap
 
 
+def resolve_active_counts(a):
+    lo, hi, peak = D.default_active_range(a.severity)
+    if a.min_active is None:
+        a.min_active = lo
+    if a.max_active is None:
+        a.max_active = hi
+    if a.max_active < a.min_active:
+        sys.exit("--max-active must be >= --min-active")
+    return peak
+
+
+def resolve_natural_defaults(a):
+    """Fill sample_all, sigma_scale, realism_clip from the severity preset.
+
+    natural applies every axis with mostly-moderate strengths. The field is
+    then clipped only if the warped face exceeds `--realism-clip` σ of the
+    CelebA ordinary feature stats (direction_prior_{gender}.json). The clip
+    is a cap, not the main gain control: raising --sigma-scale is visible
+    until that cap is hit.
+    """
+    sample_all = D.uses_sample_all(a.severity) and not getattr(a, "no_sample_all", False)
+    a.sample_all = bool(sample_all)
+    if getattr(a, "sigma_scale", None) is None:
+        a.sigma_scale = 0.30 if a.severity == "natural" else (1.10 if a.severity == "ugly" else 1.0)
+    if a.realism_clip is None:
+        a.realism_clip = 2.75 if sample_all else 2.5
+    # update8 tiers: default on for natural only. Strong tier is update7 (×≈1).
+    no_tiers = bool(getattr(a, "no_tiers", False))
+    a.use_tiers = bool(a.severity == "natural" and sample_all and not no_tiers)
+    try:
+        a.tier_probs = D.parse_tier_probs(getattr(a, "tier_probs", None))
+        a.tier_scales = D.parse_tier_scales(getattr(a, "tier_scales", None))
+    except ValueError as e:
+        raise SystemExit(str(e))
+    return a
+
+
+def filter_by_gender(imgs, gender, attr_path, input_dir):
+    """Return (kept_paths, genders_by_path, attr_path_used)."""
+    gender = (gender or "all").lower()
+    found = find_attr_file(attr_path, input_dir)
+    if not found:
+        if gender in ("male", "female"):
+            print(f"warning: no attribute file found; tagging all {len(imgs)} images as {gender} "
+                  f"(pass --attr-file to actually filter)")
+            return imgs, {p: gender for p in imgs}, None
+        return imgs, {p: "" for p in imgs}, None
+    print(f"attr file: {found}")
+    _, table = load_attr_file(found)
+    kept, genders, missing = [], {}, 0
+    for p in imgs:
+        rec = lookup(table, p)
+        g = gender_of(rec) if rec else None
+        if rec is None:
+            missing += 1
+            if gender in ("male", "female"):
+                continue
+            genders[p] = ""
+            kept.append(p)
+            continue
+        if gender in ("male", "female") and g != gender:
+            continue
+        genders[p] = g or ""
+        kept.append(p)
+    if missing:
+        skipped = f", {missing} with no attr entry were skipped" if gender in ("male", "female") else f", {missing} had no attr entry (gender left blank)"
+        print(f"gender={gender}: {len(kept)}/{len(imgs)} images kept{skipped}")
+    else:
+        print(f"gender={gender}: {len(kept)}/{len(imgs)} images kept")
+    return kept, genders, found
+
+
 def main():
     a = build_parser().parse_args()
+    peak = resolve_active_counts(a)
+    a = resolve_natural_defaults(a)
     imgs = list_images(a.input)
     if a.limit:
         imgs = imgs[:a.limit]
     if not imgs:
         sys.exit("no images found")
+    imgs, gender_of_path, attr_used = filter_by_gender(imgs, a.gender, a.attr_file, a.input)
+    if not imgs:
+        sys.exit(f"no images left after --gender {a.gender} filter (check --attr-file)")
     for sub in ["gt", "x", "meta"] + (["flow"] if a.save_flow else []):
         os.makedirs(os.path.join(a.output, sub), exist_ok=True)
 
     if a.spec in ("mild", "legacy"):
-        spec = D.MILD_SPEC
+        base = D.MILD_SPEC
     elif a.spec:
-        loaded = json.load(open(a.spec))
+        loaded = json.load(open(a.spec, encoding="utf-8"))
         merged = {k: dict(v) for k, v in D.DEFAULT_SPEC.items()}
         for k, v in loaded.items():
             merged.setdefault(k, {}).update(v)
-        spec = merged
+        base = merged
     else:
-        spec = None
-    cfg = dict(vars(a), out=a.output, spec=spec, grid=a.size // 2)
-    cfg["spec"] = spec or D.DEFAULT_SPEC
+        base = D.DEFAULT_SPEC
+    # For --gender all, keep shared/default directions (no single-gender override).
+    # If the folder was already split and stamped, apply that gender's directions.
+    stamped = {g for g in gender_of_path.values() if g in ("male", "female")}
+    if a.gender in ("male", "female"):
+        spec = D.spec_for_gender(a.gender, base)
+    elif len(stamped) == 1:
+        only = next(iter(stamped))
+        spec = D.spec_for_gender(only, base)
+        print(f"using {only} distortion directions (all tagged images are {only})")
+    else:
+        spec = base
+    from fdlib.directions import apply_direction_prior, parse_force_sign, load_direction_prior
+    try:
+        force_sign = parse_force_sign(getattr(a, "force_sign", None))
+    except ValueError as e:
+        sys.exit(str(e))
+    gender_for_prior = a.gender if a.gender in ("male", "female") else (
+        next(iter(stamped)) if len(stamped) == 1 else "all")
+    spec = D.spec_for_preset(a.severity, spec)
+    prior_used = None
+    if getattr(a, "use_direction_prior", False):
+        spec, prior_used = apply_direction_prior(
+            spec, gender=gender_for_prior, force_sign=force_sign,
+            prior_path=getattr(a, "direction_prior", None), warn=True)
+        if prior_used:
+            print(f"direction prior (signs): {prior_used}")
+            rec = load_direction_prior(gender_for_prior, getattr(a, "direction_prior", None))
+            if rec:
+                modes = rec.get("modes") or {}
+                print("applied modes:", ", ".join(f"{k}={modes[k]}" for k in sorted(modes)))
+        else:
+            print("warning: --use-direction-prior was set but no direction_prior JSON was found; "
+                  "falling back to update3 signs")
+    if not prior_used:
+        for k, mode in D.UPDATE3_LOCKS.items():
+            force_sign.setdefault(k, mode)
+        for k, mode in force_sign.items():
+            if k in spec:
+                spec[k] = dict(spec[k], mode=mode)
+        print("directions: update3 one-sided (eye smaller, alae wider, gender jaw/chin/brow). "
+              "Add --use-direction-prior to follow Attractive±1 JSON signs instead.")
+    if force_sign:
+        print("force-sign:", ", ".join(f"{k}={v}" for k, v in force_sign.items()),
+              f"  reverse-frac={getattr(a, 'reverse_frac', 0)}")
+    if a.sample_all:
+        print(f"preset={a.severity}: all types on, mostly-small strengths, "
+              f"sigma_scale={a.sigma_scale}, realism-clip={a.realism_clip}σ "
+              f"(goal: less attractive but still a real-looking face)")
+        if getattr(a, "use_tiers", False):
+            print("severity tiers:", D.format_tier_settings(a.tier_probs, a.tier_scales),
+                  f"  (strong ≈ update7; identity pairs stay --id-fraction={getattr(a, 'id_fraction', 0.05)})")
+        else:
+            print("severity tiers: off (every distort sample uses the full update7 field)")
+    clip_prior = D.load_real_prior(gender=gender_for_prior)
+    if clip_prior and clip_prior.get("_path"):
+        print(f"realism-clip stats: {clip_prior['_path']} (ordinary stds; signs not applied)")
+    elif clip_prior:
+        print("realism-clip stats: bundled portrait prior (raw stds, no inflate)")
+    cfg = dict(vars(a), out=a.output, spec=spec, grid=a.size // 2, peak_active=peak,
+               attr_file=attr_used, force_sign=force_sign, clip_prior=clip_prior,
+               use_direction_prior=bool(getattr(a, "use_direction_prior", False)),
+               sample_all=bool(a.sample_all), sigma_scale=float(a.sigma_scale),
+               use_tiers=bool(getattr(a, "use_tiers", False)),
+               tier_probs=getattr(a, "tier_probs", None),
+               tier_scales=getattr(a, "tier_scales", None))
+    cfg["spec"] = spec
     model = ensure_model(a.model)
 
     idmap = load_identity_map(a.identity_map) if a.identity_map else None
@@ -135,17 +322,19 @@ def main():
             ident = os.path.basename(os.path.dirname(p))
         else:
             ident = stem
-        jobs.append((gi, p, gt_id, str(ident)))
+        jobs.append((gi, p, gt_id, str(ident), gender_of_path.get(p, "")))
 
     mpath = os.path.join(a.output, "manifest.csv")
     done_gt, rows = set(), []
     if a.resume and os.path.exists(mpath):
-        rows = list(csv.DictReader(open(mpath)))
+        rows = list(csv.DictReader(open(mpath, encoding="utf-8")))
+        for r in rows:
+            r.setdefault("gender", "")
         done_gt = {r["gt_id"] for r in rows}
         jobs = [j for j in jobs if j[2] not in done_gt]
         print(f"resume: {len(done_gt)} GT already done, {len(jobs)} remaining")
     json.dump(dict(landmark_groups=GROUPS, args={k: v for k, v in vars(a).items()}, spec=cfg["spec"]),
-              open(os.path.join(a.output, "config.json"), "w"), indent=1)
+              open(os.path.join(a.output, "config.json"), "w", encoding="utf-8"), indent=1)
 
     skipped = []
     t0 = time.time()
@@ -158,7 +347,7 @@ def main():
     else:
         pool = mp.get_context("spawn").Pool(workers, initializer=PL.init_worker_cfg, initargs=(model, cfg))
         it = pool.imap_unordered(PL.process_one, jobs, chunksize=2)
-    with open(os.path.join(a.output, "manifest_partial.csv"), "w", newline="") as pf:
+    with open(os.path.join(a.output, "manifest_partial.csv"), "w", newline="", encoding="utf-8") as pf:
         pw = csv.DictWriter(pf, fieldnames=FIELDS)
         pw.writeheader()
         for r, sk in tqdm(it, total=len(jobs), desc="GT images", unit="img"):
@@ -176,14 +365,14 @@ def main():
         sp = assign_splits([r["identity_id"] for r in rows], a.split, a.seed)
         for r in rows:
             r["split"] = sp[r["identity_id"]]
-    with open(mpath, "w", newline="") as f:
+    with open(mpath, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
     os.remove(os.path.join(a.output, "manifest_partial.csv"))
     sk_path = os.path.join(a.output, "skipped.csv")
     new_file = not (a.resume and os.path.exists(sk_path))
-    with open(sk_path, "w" if new_file else "a", newline="") as f:
+    with open(sk_path, "w" if new_file else "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new_file:
             w.writerow(["path", "reason"])

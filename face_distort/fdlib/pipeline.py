@@ -77,8 +77,9 @@ def _resample_jitter(crop_ws, lm_y, cfg, rng):
 
 
 def process_one(job):
-    """job = (gt_index, path, gt_id, identity_id). Returns (rows, skip_or_None)."""
-    gi, path, gt_id, ident = job
+    """job = (gt_index, path, gt_id, identity_id[, gender]). Returns (rows, skip_or_None)."""
+    gi, path, gt_id, ident = job[:4]
+    gender = job[4] if len(job) > 4 else ""
     cfg = _CFG
     rng = np.random.default_rng([cfg["seed"], gi])
     al = load_and_align(path, cfg)
@@ -104,7 +105,8 @@ def process_one(job):
                      interp=cfg["interp"], align_matrix=_r2(al["M"]), yaw_ratio=round(al["yaw"], 4),
                      pad_fraction=round(al["pad"], 4), gt_resampled=bool(cfg["gt_resample"]),
                      gt_jitter_px=cfg["gt_jitter_px"] if cfg["gt_resample"] else 0.0,
-                     landmarks_y=_r2(lm_y), seed=cfg["seed"], gt_index=gi, y_path=ypath)
+                     landmarks_y=_r2(lm_y), seed=cfg["seed"], gt_index=gi, y_path=ypath,
+                     gender=gender or "")
 
     # decide number of identity pairs so that they are ~id_fraction of ALL pairs
     K = cfg["k"]
@@ -118,11 +120,37 @@ def process_one(job):
         flow_path = ""
         if kind == "distort":
             sev = sev_fn(rng)
-            P = D.sample_params(rng, cfg["spec"], sev, cfg["p_scale"],
-                min_active=cfg.get("min_active", 2), max_active=cfg.get("max_active", 6))
+            job_spec = D.spec_for_gender(gender, cfg["spec"]) if gender in ("male", "female") else cfg["spec"]
+            force_sign = cfg.get("force_sign") or {}
+            if cfg.get("use_direction_prior"):
+                job_spec, _ = __import__("fdlib.directions", fromlist=["apply_direction_prior"]).apply_direction_prior(
+                    job_spec, gender=gender or cfg.get("gender") or "all",
+                    force_sign=force_sign, prior_path=cfg.get("direction_prior"), warn=False)
+            P = D.sample_params(rng, job_spec, sev, cfg["p_scale"],
+                min_active=cfg.get("min_active", 2), max_active=cfg.get("max_active", 6),
+                peak_active=cfg.get("peak_active"), gender=gender,
+                reverse_frac=float(cfg.get("reverse_frac") or 0.0),
+                reverse_scale=float(cfg.get("reverse_scale") or 0.5),
+                force_sign=force_sign,
+                sample_all=bool(cfg.get("sample_all")),
+                sigma_scale=float(cfg.get("sigma_scale") or 1.0))
             fscale, dfield, u, resid, jmin = 1.0, None, None, 0.0, 0.0
+            n_sigma = float(cfg.get("realism_clip", 1.5) or 0)
+            d_full, rscale, rinfo = D.build_and_clip_grouped(
+                geom, P, lm_y, size, G, cfg["fh_factor"], n_sigma,
+                prior=cfg.get("clip_prior"))
+            # update8: scale the already-clipped update7 field by a per-sample
+            # global tier. strong ≈ 1.0 leaves the field unchanged.
+            if cfg.get("use_tiers"):
+                tname, tscale = D.sample_severity_tier(
+                    rng, cfg.get("tier_probs"), cfg.get("tier_scales"))
+                d_full = (d_full * tscale).astype(np.float32)
+            else:
+                tname, tscale = None, 1.0
+            P["severity_tier"] = tname
+            P["tier_scale"] = round(float(tscale), 4)
             for attempt in range(6):          # shrink field until fold-over free
-                d0 = D.build_field(geom, P, size, G, cfg["fh_factor"]) * fscale
+                d0 = d_full * fscale
                 jdet = D.jacobian_det(d0, size)
                 if jdet.min() > cfg["min_jac"]:
                     dfield, jmin = d0, float(jdet.min())
@@ -134,14 +162,19 @@ def process_one(job):
             x_img = D.apply_pull_map(crop_ws, u, size, ss, interp)
             lm_x = lm_y + D.sample_field(dfield, lm_y, size)
             mag = np.linalg.norm(dfield, axis=-1)
-            meta.update(params=P, field_scale=round(fscale, 3), jacobian_min=round(jmin, 4),
+            meta.update(params=P, field_scale=round(fscale * rscale * tscale, 3),
+                        realism_scale=round(float(rscale), 3),
+                        realism_zmax=rinfo.get("zmax"),
+                        severity_tier=tname,
+                        tier_scale=round(float(tscale), 4),
+                        jacobian_min=round(jmin, 4),
                         inverse_residual_px=round(resid, 4), max_disp_px=round(float(mag.max()), 3),
                         mean_disp_px_in_face=round(float(mag[D.face_mask(lm_y, size, G) > 0.5].mean()), 3))
         else:
             dfield = np.zeros((G, G, 2), np.float32)
             lm_x = lm_y.copy()
             x_img = _resample_jitter(crop_ws, lm_y, cfg, rng) if cfg["gt_resample"] else y_img.copy()
-            meta.update(params=None)
+            meta.update(params=None, severity_tier="identity", tier_scale=0.0)
         # ---- Option B: input-only degradations
         if cfg["degrade"]:
             deg = sample_degradation(rng, cfg["degrade_strength"])
@@ -159,12 +192,15 @@ def process_one(job):
             np.save(os.path.join(out, flow_path), fl.astype(np.float16))
         meta.update(x_path=xpath, flow_path=flow_path)
         mpath = os.path.join("meta", f"{sid}.json")
-        with open(os.path.join(out, mpath), "w") as f:
+        with open(os.path.join(out, mpath), "w", encoding="utf-8") as f:
             json.dump(meta, f)
         rows.append(dict(sample_id=sid, gt_id=gt_id, identity_id=ident, kind=kind, k=k, x_path=xpath,
                          y_path=ypath, meta_path=mpath, flow_path=flow_path,
                          active="|".join(meta["params"]["active"]) if meta["params"] else "",
-                         severity=meta["params"]["severity"] if meta["params"] else 0, split=""))
+                         severity=meta["params"]["severity"] if meta["params"] else 0, split="",
+                         gender=gender or "",
+                         severity_tier=meta.get("severity_tier") or "",
+                         tier_scale=meta.get("tier_scale", "")))
     return rows, None
 
 

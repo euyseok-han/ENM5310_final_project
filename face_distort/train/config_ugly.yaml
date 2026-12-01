@@ -1,0 +1,15 @@
+# Overlay for an "ugly" gender-split retrain (one-sided unattractive warps +
+# ordinary_dev, realism-clipped to ~2.5σ of real face shape). Use:
+#   python face_distort/train/train.py --config face_distort/train/config_ugly.yaml \
+#       --data dataset_female_2k_v2 --out runs/flow_female_2k_v2 --device cuda \
+#       --batch 32 --size 256 --epochs 30 --gender female
+# Optional: --init runs/flow_female_2k/best.pt  (weights only, fresh optimizer)
+# Loss weights already match config.yaml defaults.
+data:
+  include_identity: true
+  gender: all                   # or pass --gender female|male
+model:
+  max_disp: 64                  # pixels at training size 256; raise if flow hits the clamp
+loss:
+  flow: 0.05
+  tv: 0.025

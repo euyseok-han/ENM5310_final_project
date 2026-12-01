@@ -1,0 +1,13 @@
+# Overlay for a "dramatic" gender-split retrain. Use:
+#   python face_distort/train/train.py --config face_distort/train/config_dramatic.yaml \
+#       --data dataset_female_2k --out runs/flow_female_2k --device cuda --batch 32 --size 256 --epochs 30
+# Values below already match the updated config.yaml defaults; this file is a
+# named preset so a dramatic run is explicit.
+data:
+  include_identity: true
+  gender: all                   # or pass --gender female|male
+model:
+  max_disp: 64                  # pixels at training size 256; raise if flow hits the clamp
+loss:
+  flow: 0.05
+  tv: 0.025

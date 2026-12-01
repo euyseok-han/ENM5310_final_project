@@ -34,10 +34,10 @@ def main():
     ap.add_argument("--n", type=int, default=40)
     a = ap.parse_args()
     ds = a.dataset
-    rows = [r for r in csv.DictReader(open(os.path.join(ds, "manifest.csv")))]
+    rows = [r for r in csv.DictReader(open(os.path.join(ds, "manifest.csv"), encoding="utf-8"))]
     dist = [r for r in rows if r["kind"] == "distort"]
     idn = [r for r in rows if r["kind"] == "identity"]
-    metas = [json.load(open(os.path.join(ds, r["meta_path"]))) for r in dist]
+    metas = [json.load(open(os.path.join(ds, r["meta_path"]), encoding="utf-8")) for r in dist]
     print(f"{len(rows)} pairs ({len(dist)} distorted, {len(idn)} identity)")
     print("min Jacobian det: min %.3f  mean %.3f | field_scale<1 in %d/%d samples | inverse residual max %.4f px" % (
         min(m["jacobian_min"] for m in metas), np.mean([m["jacobian_min"] for m in metas]),

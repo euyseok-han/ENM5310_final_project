@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import sys
 
 import cv2
 import numpy as np
@@ -13,12 +14,29 @@ from .flip_map import FLIP_IDX, HEATMAP_IDX
 from .warp import make_heatmaps
 
 
-def _read_manifest(root, split):
+def default_workers(requested=None, fallback=2):
+    """Windows spawn + DataLoader workers can hang; default to 0 there."""
+    if requested is not None:
+        return int(requested)
+    return 0 if sys.platform == "win32" else fallback
+
+
+def _read_manifest(root, split, gender="all"):
     path = os.path.join(root, "manifest.csv")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     if split and split != "all":
         rows = [r for r in rows if r.get("split", "") == split]
+    gender = (gender or "all").lower()
+    if gender and gender != "all":
+        before = len(rows)
+        rows = [r for r in rows if r.get("gender", "").lower() == gender]
+        if not rows:
+            raise FileNotFoundError(
+                f"no rows for split={split!r} gender={gender!r} in {path}. "
+                "Rebuild the dataset with generate_dataset.py --gender, or drop --gender."
+            )
+        print(f"gender={gender}: {len(rows)}/{before} rows in split={split}")
     if not rows:
         raise FileNotFoundError(f"no rows for split={split!r} in {path}")
     return rows
@@ -46,7 +64,7 @@ def _to_tensor(rgb):
 class FacePairDataset(Dataset):
     def __init__(self, root, split="train", size=256, use_flow=True, use_landmarks=True,
                  use_heatmaps=False, flip_p=0.5, color_jitter=0.2, include_identity=True,
-                 heatmap_sigma=3.0, rng_seed=0):
+                 heatmap_sigma=3.0, rng_seed=0, gender="all"):
         self.root = root
         self.size = size
         self.use_flow = use_flow
@@ -55,7 +73,7 @@ class FacePairDataset(Dataset):
         self.flip_p = flip_p
         self.color_jitter = color_jitter
         self.heatmap_sigma = heatmap_sigma
-        rows = _read_manifest(root, split)
+        rows = _read_manifest(root, split, gender=gender)
         if not include_identity:
             rows = [r for r in rows if r.get("kind") != "identity"]
         self.rows = rows
@@ -70,7 +88,7 @@ class FacePairDataset(Dataset):
         y = _to_tensor(_resize_rgb(_load_image(os.path.join(self.root, r["y_path"])), self.size))
         meta = {}
         if r.get("meta_path"):
-            with open(os.path.join(self.root, r["meta_path"])) as f:
+            with open(os.path.join(self.root, r["meta_path"]), encoding="utf-8") as f:
                 meta = json.load(f)
         orig = int(meta.get("size", 0) or x.shape[-1])
         scale = self.size / float(orig) if orig else 1.0
@@ -137,9 +155,11 @@ def _jitter_pair(x, y, strength):
     return go(x), go(y)
 
 
-def make_loader(root, split, size=256, batch=8, workers=2, shuffle=None, **kw):
+def make_loader(root, split, size=256, batch=8, workers=None, shuffle=None, **kw):
     ds = FacePairDataset(root, split=split, size=size, **kw)
     if shuffle is None:
         shuffle = split == "train"
+    workers = default_workers(workers)
     return DataLoader(ds, batch_size=batch, shuffle=shuffle, num_workers=workers,
-                      pin_memory=False, drop_last=False, persistent_workers=workers > 0)
+                      pin_memory=False, drop_last=False,
+                      persistent_workers=(workers > 0))

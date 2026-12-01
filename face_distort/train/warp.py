@@ -36,6 +36,8 @@ def warp(img, flow, align_corners=True, padding_mode="border"):
 
     padding_mode: 'border' (replicate) or 'reflection'.
     """
+    # grid_sample is picky about mixed AMP dtypes (Half flow vs Float grid/image)
+    img, flow = img.float(), flow.float()
     grid = flow_to_grid(flow, align_corners=align_corners)
     return F.grid_sample(img, grid, mode="bilinear", padding_mode=padding_mode,
                          align_corners=align_corners)
@@ -51,6 +53,7 @@ def sample_flow(flow, points, align_corners=True):
         gx = 2.0 * (points[..., 0] + 0.5) / w - 1.0
         gy = 2.0 * (points[..., 1] + 0.5) / h - 1.0
     grid = torch.stack([gx, gy], dim=-1).unsqueeze(2)          # N,P,1,2
+    flow, grid = flow.float(), grid.float()
     out = F.grid_sample(flow, grid, mode="bilinear", padding_mode="border",
                         align_corners=align_corners)           # N,2,P,1
     return out.squeeze(-1).permute(0, 2, 1)

@@ -10,9 +10,15 @@ import argparse
 import sys
 from pathlib import Path
 
+# Make `python train/train.py` resolve the `train` PACKAGE, not this file.
+# Running a script puts its directory first on sys.path, which shadows the package
+# (especially if PYTHONPATH already contains the project root).
 _ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+_HERE = Path(__file__).resolve().parent
+sys.path = [p for p in sys.path if Path(p).resolve() != _HERE]
+if str(_ROOT) in sys.path:
+    sys.path.remove(str(_ROOT))
+sys.path.insert(0, str(_ROOT))
 
 import torch
 
