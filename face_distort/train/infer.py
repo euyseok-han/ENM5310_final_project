@@ -71,6 +71,12 @@ def adapted_strength(lm, base_strength, max_boost=0.6):
     ) / fw
     nose_len = abs(g["nose_tip"][1] - g["eye_line"]) / fw
     chin_len = abs(g["L"][_IDX["CHIN"], 1] - g["mouth_c"][1]) / fw
+    L = g["L"]
+    forehead = abs(L[_IDX["FOREHEAD_TOP"], 1] - g["eye_line"]) / fw
+    face_w = abs(L[280, 0] - L[50, 0]) / fw if len(L) > 280 else 0.78
+    mid_x = 0.5 * (g["eye_c"]["left"][0] + g["eye_c"]["right"][0])
+    nose_dev = (abs(g["nose_tip"][0] - mid_x) + abs(L[195, 0] - mid_x)) / (2.0 * fw) if len(L) > 195 else 0.0
+    mouth_tilt = abs(float(L[_IDX["MOUTH_L"], 1] - L[_IDX["MOUTH_R"], 1]) / fw)
     prior = load_real_prior() or {}
     def _mu_sd(name, mu, sd):
         rec = prior.get(name) or {}
@@ -83,6 +89,10 @@ def adapted_strength(lm, base_strength, max_boost=0.6):
     d_mu, d_sd = _mu_sd("midface", 0.4349, 0.057)
     n_mu, n_sd = _mu_sd("nose_len", 0.3044, 0.045)
     c_mu, c_sd = _mu_sd("chin_len", 0.3520, 0.048)
+    fh_mu, fh_sd = _mu_sd("forehead", 0.3534, 0.050)
+    fw_mu, fw_sd = _mu_sd("face_w", 0.78, 0.040)
+    nd_mu, nd_sd = _mu_sd("nose_dev", 0.015, 0.012)
+    mt_mu, mt_sd = _mu_sd("mouth_tilt", 0.000, 0.012)
     excess = [
         max(0.0, (e_mu - ew) / max(e_sd, 1e-6)),          # smaller eyes (width)
         max(0.0, (eh_mu - eh) / max(eh_sd, 1e-6)),        # smaller eye opening
@@ -90,9 +100,13 @@ def adapted_strength(lm, base_strength, max_boost=0.6):
         max(0.0, (m_mu - mw) / max(m_sd, 1e-6)),          # narrower mouth
         max(0.0, (mid - d_mu) / max(d_sd, 1e-6)),         # longer midface
         max(0.0, (nose_len - n_mu) / max(n_sd, 1e-6)),    # longer nose
-        max(0.0, (chin_len - c_mu) / max(c_sd, 1e-6)),    # longer chin
+        max(0.0, (chin_len - c_mu) / max(c_sd, 1e-6)),    # longer / jutting chin
+        max(0.0, (forehead - fh_mu) / max(fh_sd, 1e-6)),  # tall forehead
+        max(0.0, (face_w - fw_mu) / max(fw_sd, 1e-6)),    # wide face
+        max(0.0, (nose_dev - nd_mu) / max(nd_sd, 1e-6)),  # nose skew
+        max(0.0, (mouth_tilt - mt_mu) / max(mt_sd, 1e-6)),# mouth tilt
     ]
-    score = float(min(1.0, sum(excess) / 7.0 * 1.3))
+    score = float(min(1.0, sum(excess) / 11.0 * 1.3))
     return base_strength * (1.0 + max_boost * score), score
 
 

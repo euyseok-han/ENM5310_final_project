@@ -262,13 +262,34 @@ update7의 "많이 못생긴" 데이터는 그대로 두고, 그걸 **strong 티
 
 미리보기: `preview_tiers_female.jpg`, `preview_tiers_male.jpg`, `preview_tiers_example_female.jpg`, `preview_tiers_example_male.jpg` (원본 | almost | slight | strong).
 
+### update9 (비율 + 눈·코·입 디테일)
+
+update8의 세기 티어와 update7 축은 그대로 두고, 학습이 약했던 **얼굴 비율**과 **코·입 디테일**만 강화했습니다. 턱 너비·콧볼 등 이미 잘 되는 축은 건드리지 않았습니다.
+
+**비율**
+- 턱끝만 길어지는 축(`chin_tip_length`)과 주걱턱 축(`chin_protrusion`, 정면 2D: 턱끝 길고 볼록, 턱입술고랑 하강)을 jaw_width와 분리해 추가했습니다. 둘 다 센 꼬리가 있습니다.
+- 이마 높이(`forehead_height`)는 **헤어라인이 올라가는 방향**(이마가 커짐)으로 바꿨고 세기를 키웠습니다. 헤어라인~눈썹 구간만 늘어나고, 헤어라인 위로는 바로 감쇠해서 머리카락이 번지지 않게 했습니다.
+- **얼굴 폭을 길이 축과 같은 세기·꼬리로** 올렸습니다. 광대·볼·턱이 같이 넓어지고, 턱만 커지지는 않습니다.
+- 샘플마다 가로/세로를 묶어 뽑습니다: 약 1/4는 폭만, 1/4는 길이만, 1/4는 둘 다, 1/4는 넓고 짧은 얼굴. 모델이 높이만 줄이고 폭을 못 잡는 어색함을 줄이기 위해서입니다.
+- 이마:중안:하안 비율을 한 구간은 늘리고 다른 구간은 줄이는 `face_thirds` 축을 추가했습니다. 실제 범위 안으로 클립됩니다.
+
+**디테일**
+- 콧대 휨을 키웠습니다. 콧대·코끝의 옆이동, C커브, 콧대 축 기울기(`nose_axis_tilt`)가 들어갑니다.
+- 입술선 전체 기울기, 한쪽 입꼬리 위/아래, 윗입술 비대칭, 입 횡이동을 추가/강화했습니다.
+- update7의 눈 축은 유지하고, 눈 비대칭만 조금만 키웠습니다.
+
+`infer.py --adapt`는 긴 턱끝, 높은 이마, 넓은 얼굴, 콧대 휨, 입술 기울기가 있으면 세기를 더 올립니다.
+
+미리보기: `preview_u8_vs_u9_female.jpg`, `preview_u8_vs_u9_male.jpg` (원본 | update8 strong | update9 strong), `preview_tiers_female.jpg`, `preview_tiers_male.jpg`.
+
+
 
 ### 실행 (Windows cmd / CUDA, 권장 재학습)
 
 업데이트 zip을 덮어쓸 때는 폴더 경로를 명령으로 입력하지 말고, `celeb-warp`에서 아래처럼 복사하세요.
 
 ```bat
-xcopy /E /Y C:\Users\window\Downloads\celeb-warp_update8\face_distort face_distort\
+xcopy /E /Y C:\Users\window\Downloads\celeb-warp_update9\face_distort face_distort\
 ```
 
 ```bat
@@ -278,14 +299,18 @@ cd C:\Users\window\workspace\celeb-warp
 REM --- 1) 여자 셀럽 GT 8k (파일이 8k보다 적게 나오면 --max-per-identity 2 또는 --max-yaw 0.25) ---
 python face_distort\select_celebahq_subset.py --hq-dir CelebAMask-HQ\CelebA-HQ-img --mapping CelebA-HQ-to-CelebA-mapping.txt --identity identity_CelebA.txt --attr-file CelebAMask-HQ\CelebAMask-HQ-attribute-anno.txt --gender female --attractive --out celeb_female_8k -n 8000 --copy
 
-REM --- 1b) 세기 확인 (콘솔에 sigma_scale=0.3, realism-clip=2.75, severity tiers: almost 33% ... 가 보여야 함) ---
-python face_distort\generate_dataset.py --input celeb_female_2k --output test_nat_u8 --gender female --severity natural -k 1 --save-flow --no-degrade --workers 8
+REM --- 1b) 빠른 확인 (콘솔에 sigma_scale=0.3, realism-clip=2.75, severity tiers: almost 33% ... 가 보여야 함) ---
+python face_distort\generate_dataset.py --input celeb_female_8k --output test_nat_u9 --gender female --severity natural -k 1 --limit 40 --save-flow --no-degrade --workers 8
 
-REM --- 1c) 권장: 기존 2k GT로 update8 티어 데이터셋 (k=8, identity 5%) 후 이어서 학습 ---
-python face_distort\generate_dataset.py --input celeb_female_2k --output dataset_female_2k_nat3 --gender female --attr-file CelebAMask-HQ\CelebAMask-HQ-attribute-anno.txt --severity natural -k 8 --id-fraction 0.05 --save-flow --no-degrade --workers 8
-REM     nat2를 학습하셨으면 그걸 init으로, 아니면 직전 nat 체크포인트를 쓰세요.
-python face_distort\train\train.py --data dataset_female_2k_nat3 --out runs\flow_female_2k_nat3 --size 256 --batch 32 --epochs 60 --patience 8 --device cuda --max-disp 64 --gender female --init runs\flow_female_2k_nat2\best.pt
-python face_distort\train\infer.py --ckpt runs\flow_female_2k_nat3\best.pt --input infer_input --out-dir infer_out_nat3 --strength 1.3 --adapt --device cuda
+REM --- 1c) 권장: 지난번처럼 GT 3000장, k=4 (약 1.26만 쌍). 이전에 k=6은 너무 오래 걸렸음.
+REM     --resume 는 끊기면 manifest_partial 을 자동으로 합칩니다. 생성이 끝까지 끝나야 train/val split 이 채워집니다.
+python face_distort\generate_dataset.py --input celeb_female_8k --output dataset_female_3k_u9 --gender female --attr-file CelebAMask-HQ\CelebAMask-HQ-attribute-anno.txt --severity natural -k 4 --limit 3000 --id-fraction 0.05 --save-flow --no-degrade --workers 8 --resume
+python face_distort\train\train.py --data dataset_female_3k_u9 --out runs\flow_female_3k_u9 --size 256 --batch 32 --epochs 40 --patience 8 --device cuda --max-disp 64 --gender female --init runs\flow_female_6k_nat\best.pt
+python face_distort\train\evaluate.py --ckpt runs\flow_female_3k_u9\best.pt --data dataset_female_3k_u9 --split val --gender female --batch 16 --device cuda --out-dir eval_3k_u9
+python face_distort\train\infer.py --ckpt runs\flow_female_3k_u9\best.pt --input infer_input --out-dir infer_out_u9 --strength 1.3 --adapt --device cuda
+
+REM --- 생성을 끝까지 못 끝내고 학습하려면, split 칸을 먼저 채우세요 (같은 identity는 train/val 한쪽에만).
+REM python -c "import csv,random;p=r'dataset_female_3k_u9\manifest.csv';R=list(csv.DictReader(open(p,encoding='utf-8')));I=sorted({r['identity_id'] for r in R});random.seed(0);random.shuffle(I);v=set(I[:len(I)//10]);[r.__setitem__('split','val' if r['identity_id'] in v else 'train') for r in R];w=csv.DictWriter(open(p,'w',newline='',encoding='utf-8'),fieldnames=list(R[0].keys()));w.writeheader();w.writerows(R);print(len(R),'rows',sum(r['split']=='val' for r in R),'val')"
 
 REM --- 2) natural 데이터셋 (모든 축, sigma-scale 0.30, 2.75σ 클립, k=3, 약 2.5만 쌍) ---
 REM     estimate는 이미 direction_prior_female.json이 있으면 다시 안 해도 됩니다 (클립 통계로만 쓰임).

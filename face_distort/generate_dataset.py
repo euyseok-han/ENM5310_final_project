@@ -215,6 +215,46 @@ def filter_by_gender(imgs, gender, attr_path, input_dir):
     return kept, genders, found
 
 
+
+def merge_partial_into_manifest(out_dir):
+    """Promote / merge manifest_partial.csv into manifest.csv.
+
+    --resume rewrites manifest_partial from scratch, so any unfinished batch
+    must be folded into manifest.csv first. Safe to call even if one file is
+    missing. Returns the number of rows in manifest.csv afterwards.
+    """
+    man = os.path.join(out_dir, "manifest.csv")
+    part = os.path.join(out_dir, "manifest_partial.csv")
+    rows, fields = [], list(FIELDS)
+    if os.path.exists(man):
+        with open(man, encoding="utf-8") as f:
+            r = csv.DictReader(f)
+            rows = list(r)
+            if r.fieldnames:
+                fields = list(dict.fromkeys(list(r.fieldnames) + list(FIELDS)))
+    n0 = len(rows)
+    if os.path.exists(part):
+        with open(part, encoding="utf-8") as f:
+            extra = list(csv.DictReader(f))
+        seen = {r.get("sample_id") for r in rows}
+        add = [r for r in extra if r.get("sample_id") not in seen]
+        rows.extend(add)
+        if extra and extra[0]:
+            fields = list(dict.fromkeys(fields + list(extra[0].keys())))
+        print(f"merged manifest_partial: {n0} + {len(add)} = {len(rows)} rows")
+    elif not rows:
+        return 0
+    # keep only known columns plus any extras already present
+    if not rows:
+        return 0
+    os.makedirs(out_dir, exist_ok=True)
+    with open(man, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    return len(rows)
+
+
 def main():
     a = build_parser().parse_args()
     peak = resolve_active_counts(a)
@@ -326,13 +366,21 @@ def main():
 
     mpath = os.path.join(a.output, "manifest.csv")
     done_gt, rows = set(), []
-    if a.resume and os.path.exists(mpath):
-        rows = list(csv.DictReader(open(mpath, encoding="utf-8")))
-        for r in rows:
-            r.setdefault("gender", "")
-        done_gt = {r["gt_id"] for r in rows}
-        jobs = [j for j in jobs if j[2] not in done_gt]
-        print(f"resume: {len(done_gt)} GT already done, {len(jobs)} remaining")
+    if a.resume:
+        # Fold any leftover partial into manifest.csv first; otherwise a new
+        # resume run would overwrite manifest_partial and drop those rows.
+        merge_partial_into_manifest(a.output)
+        if os.path.exists(mpath):
+            rows = list(csv.DictReader(open(mpath, encoding="utf-8")))
+            for r in rows:
+                r.setdefault("gender", "")
+                r.setdefault("severity_tier", "")
+                r.setdefault("tier_scale", "")
+            done_gt = {r["gt_id"] for r in rows}
+            jobs = [j for j in jobs if j[2] not in done_gt]
+            print(f"resume: {len(done_gt)} GT already done, {len(jobs)} remaining")
+        else:
+            print("resume: no manifest.csv yet, starting from scratch")
     json.dump(dict(landmark_groups=GROUPS, args={k: v for k, v in vars(a).items()}, spec=cfg["spec"]),
               open(os.path.join(a.output, "config.json"), "w", encoding="utf-8"), indent=1)
 

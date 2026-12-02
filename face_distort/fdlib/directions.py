@@ -48,6 +48,8 @@ FEATURE_FOR_PARAM = {
     "mouth_vertical": ("mouth_y", +1),
     "jaw_width": ("jaw_gonion", +1),
     "chin_length": ("chin_len", +1),
+    "chin_tip_length": ("chin_tip", +1),
+    "chin_protrusion": ("chin_jut", +1),
     "chin_width": ("chin_w", +1),
     "chin_shift": ("jaw_gonion", +1),
     "gonial_angle": ("gonial", +1),
@@ -62,9 +64,14 @@ FEATURE_FOR_PARAM = {
     "nose_ala_asym": ("nose_w", +1),
     "face_width": ("face_w", +1),
     "face_length": ("face_len", +1),
+    "face_thirds": ("third_mid", +1),
     "double_chin": ("double_chin", +1),
     "forehead_height": ("forehead", +1),   # +param = taller forehead (hairline up)
     "forehead_width": ("forehead_w", +1),
+    "nose_axis_tilt": ("nose_dev", +1),
+    "mouth_tilt": ("mouth_tilt", +1),
+    "mouth_shift": ("mouth_shift", +1),
+    "upper_lip_asym": ("mouth_tilt", +1),
 }
 
 # Types with no stable scalar 'ugly' axis — stay signed (or leftover default).
@@ -120,6 +127,10 @@ def shape_features(g):
     br = L[GROUPS["nose_bridge"]]
     nose_bridge_w = float(br[:, 0].max() - br[:, 0].min()) / fw
     eye_dist = abs(g["eye_c"]["left"][0] - g["eye_c"]["right"][0]) / fw
+    mid_x = 0.5 * (g["eye_c"]["left"][0] + g["eye_c"]["right"][0])
+    y_hair_sf = float(L[IDX["FOREHEAD_TOP"], 1])
+    y_brow_sf = float(brow_y)
+    face_h_sf = abs(L[IDX["CHIN"], 1] - y_hair_sf)
 
     return dict(
         eye_w=0.5 * (g["eye_w"]["right"] + g["eye_w"]["left"]) / fw,
@@ -147,6 +158,18 @@ def shape_features(g):
         zygoma_prom=zygoma_prom,
         lower_face=lower_face,
         double_chin=float(double_chin),
+        face_w=abs(L[280, 0] - L[50, 0]) / fw,
+        face_len=abs(L[IDX["CHIN"], 1] - L[IDX["FOREHEAD_TOP"], 1]) / fw,
+        face_wh=(abs(L[280, 0] - L[50, 0]) / max(abs(L[IDX["CHIN"], 1] - L[IDX["FOREHEAD_TOP"], 1]), 1e-6)),
+        third_fh=abs(y_brow_sf - y_hair_sf) / max(face_h_sf, 1e-6),
+        third_mid=abs(g["subnasale"][1] - y_brow_sf) / max(face_h_sf, 1e-6),
+        third_low=abs(L[IDX["CHIN"], 1] - g["subnasale"][1]) / max(face_h_sf, 1e-6),
+        chin_tip=abs(L[IDX["CHIN"], 1] - L[175, 1]) / fw if 175 < len(L) else abs(L[IDX["CHIN"], 1] - g["mouth_c"][1]) / fw,
+        chin_jut=(abs(L[IDX["CHIN"], 1] - g["mouth_c"][1]) / fw
+                  + 0.35 * abs(L[176, 0] - L[400, 0]) / fw if 400 < len(L) else 0.0),
+        nose_dev=(abs(L[IDX["NOSE_TIP"], 0] - mid_x) + abs(L[195, 0] - mid_x)) / (2.0 * fw),
+        mouth_tilt=float(L[IDX["MOUTH_L"], 1] - L[IDX["MOUTH_R"], 1]) / fw,
+        mouth_shift=float(g["mouth_c"][0] - mid_x) / fw,
     )
 
 
