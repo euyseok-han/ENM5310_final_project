@@ -26,6 +26,7 @@ import cv2
 
 from fdlib.attributes import find_attr_file, gender_of, load_attr_file, lookup
 from fdlib.landmarks import FaceMesh, yaw_ratio
+from fdlib import pose3d
 
 
 def _load_identity(path):
@@ -81,7 +82,11 @@ def main():
     ap.add_argument("--max-per-identity", type=int, default=1,
                     help="max images kept per identity (default 1). "
                          "If unique IDs cannot fill --n 8000, use 2 (more photos of the same person).")
-    ap.add_argument("--max-yaw", type=float, default=0.15)
+    ap.add_argument("--max-yaw", type=float, default=0.15,
+                    help="legacy yaw ratio (0.15 ~ 6 deg, 0.30 ~ 11 deg). Ignored if --yaw-deg is given.")
+    ap.add_argument("--yaw-deg", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
+                    help="update10: keep |yaw| in [MIN, MAX] degrees (3D symmetry-plane estimate), "
+                         "e.g. --yaw-deg 10 45 for a turned-head subset. Also writes yaw_map.txt.")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--copy", action="store_true", help="copy instead of symlink")
     ap.add_argument("--gender", choices=["male", "female", "all"], default="all",
@@ -131,7 +136,8 @@ def main():
     from collections import defaultdict
     random.Random(a.seed).shuffle(items)
     os.makedirs(a.out, exist_ok=True)
-    mesh = FaceMesh()
+    mesh = FaceMesh(with_pose=bool(a.yaw_deg))
+    yaws = {}
     used, kept, tried = defaultdict(int), [], 0
     max_per = max(1, int(a.max_per_identity))
     for hq_idx, orig_file, iid, gender in items:
@@ -142,9 +148,18 @@ def main():
         tried += 1
         if img is None:
             continue
-        faces = mesh.detect(img)
-        if len(faces) != 1 or abs(yaw_ratio(faces[0])) > a.max_yaw:
-            continue
+        yaw_deg = None
+        if a.yaw_deg:
+            f3 = mesh.detect3d(img)
+            if len(f3) != 1:
+                continue
+            yaw_deg = pose3d.symmetry_frame(f3[0]["pts"])["yaw_deg"]
+            if not (a.yaw_deg[0] <= abs(yaw_deg) <= a.yaw_deg[1]):
+                continue
+        else:
+            faces = mesh.detect(img)
+            if len(faces) != 1 or abs(yaw_ratio(faces[0])) > a.max_yaw:
+                continue
         dst = os.path.join(a.out, f"{hq_idx}.jpg")
         if a.copy:
             shutil.copy(src, dst)
@@ -152,9 +167,15 @@ def main():
             os.symlink(os.path.abspath(src), dst)
         used[iid] += 1
         kept.append((f"{hq_idx}.jpg", iid, gender))
+        if yaw_deg is not None:
+            yaws[f"{hq_idx}.jpg"] = yaw_deg
         if len(kept) >= a.n:
             break
     mesh.close()
+    if yaws:
+        with open(os.path.join(a.out, "yaw_map.txt"), "w", encoding="utf-8") as f:
+            for fn, y in yaws.items():
+                f.write(f"{fn} {y:.2f}\n")
     with open(os.path.join(a.out, "identity_map.txt"), "w", encoding="utf-8") as f:
         for fn, iid, gender in kept:
             f.write(f"{fn} {iid}\n")

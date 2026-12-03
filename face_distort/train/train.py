@@ -54,7 +54,14 @@ def load_cfg(args):
     if args.config:
         _deep_update(cfg, yaml.safe_load(open(args.config, encoding="utf-8")))
     # CLI overrides (None means "leave yaml as-is")
-    if args.data: cfg["data"]["root"] = args.data
+    if args.data:
+        roots = list(args.data) if isinstance(args.data, (list, tuple)) else [args.data]
+        cfg["data"]["roots"] = roots
+        cfg["data"]["root"] = roots if len(roots) > 1 else roots[0]
+    if getattr(args, "data_weights", None):
+        cfg["data"]["data_weights"] = list(args.data_weights)
+    if getattr(args, "identity_map", None):
+        cfg["data"]["identity_maps"] = list(args.identity_map)
     if args.out: cfg["out"] = args.out
     if args.size: cfg["data"]["size"] = args.size
     if args.batch: cfg["train"]["batch"] = args.batch
@@ -135,7 +142,14 @@ def save_ckpt(path, model, opt, sched, step, epoch, cfg, best):
 def build_argparser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None, help="YAML config (defaults to train/config.yaml)")
-    ap.add_argument("--data", default=None, help="dataset root with manifest.csv")
+    ap.add_argument("--data", nargs="+", default=None,
+                    help="one or more dataset roots (each has manifest.csv). "
+                         "A later profile set can be added as a third dir.")
+    ap.add_argument("--data-weights", nargs="+", type=float, default=None,
+                    help="optional per-dataset sampling weights, same order as --data "
+                         "(train split only; default equal concat)")
+    ap.add_argument("--identity-map", nargs="*", default=None,
+                    help="optional 'filename identity' files to unify ids across datasets")
     ap.add_argument("--out", default=None)
     ap.add_argument("--size", type=int, default=None)
     ap.add_argument("--batch", type=int, default=None)
@@ -198,17 +212,25 @@ def main():
     print(f"model={cfg['model']['type']} params={n_params/1e6:.2f}M  refine={cfg['model'].get('refine')}  "
           f"landmark_cond={cfg['model'].get('landmark_cond')}")
 
+    roots = cfg["data"].get("roots") or cfg["data"]["root"]
     dkw = dict(size=size, use_flow=True, use_landmarks=True,
                use_heatmaps=bool(cfg["model"].get("landmark_cond")),
                flip_p=float(cfg["data"]["flip_p"]), color_jitter=float(cfg["data"]["color_jitter"]),
                include_identity=bool(cfg["data"].get("include_identity", True)),
                heatmap_sigma=float(cfg["data"].get("heatmap_sigma", 3.0)),
-               gender=cfg["data"].get("gender", "all"))
+               gender=cfg["data"].get("gender", "all"),
+               identity_maps=cfg["data"].get("identity_maps"),
+               leak_fix=True)
     bs, nw = int(cfg["train"]["batch"]), int(cfg["train"]["workers"])
-    train_loader = make_loader(cfg["data"]["root"], "train", batch=bs, workers=nw, **dkw)
+    data_w = cfg["data"].get("data_weights")
+    print(f"data roots={roots}  weights={data_w or 'equal'}")
+    train_loader = make_loader(roots, "train", batch=bs, workers=nw,
+                               data_weights=data_w, **dkw)
     try:
-        val_loader = make_loader(cfg["data"]["root"], "val", batch=bs, workers=min(nw, 2),
-                                 shuffle=False, **{**dkw, "flip_p": 0.0, "color_jitter": 0.0})
+        val_loader = make_loader(roots, "val", batch=bs, workers=min(nw, 2),
+                                 shuffle=False, data_weights=None,
+                                 **{**dkw, "flip_p": 0.0, "color_jitter": 0.0})
+        print(f"early stopping / best.pt use combined val PSNR over {len(val_loader.dataset)} rows")
     except FileNotFoundError:
         val_loader = None
         print("no val split; skipping validation")

@@ -71,3 +71,31 @@ def compute_metrics(out, batch, lpips_net=None, id_net=None):
     if id_net is not None:
         m["id_cos"] = identity_cosine(id_net, pred, y).item()
     return m
+
+
+@torch.no_grad()
+def compute_metrics_each(out, batch, lpips_net=None, id_net=None):
+    """Per-sample metrics as 1-D tensors of length N (for yaw-bin rollups)."""
+    pred, y = out["pred"].clamp(0, 1), batch["y"]
+    l1 = (pred - y).abs().mean(dim=(1, 2, 3))
+    mse = (pred - y).pow(2).mean(dim=(1, 2, 3)).clamp_min(1e-8)
+    p = -10.0 * mse.log10()
+    # SSIM per item: compute on unsqueezed singles to reuse the mean implementation
+    s = torch.stack([ssim(pred[i:i+1], y[i:i+1]) for i in range(pred.size(0))])
+    m = {"l1": l1, "psnr": p, "ssim": s}
+    if out.get("flow") is not None and batch.get("has_lm") is not None:
+        pred_x = batch["lm_y"] + sample_flow(out["flow"], batch["lm_y"])
+        err = (pred_x - batch["lm_x"]).norm(dim=-1).mean(dim=1)
+        fw = (batch["lm_y"][:, 454] - batch["lm_y"][:, 234]).norm(dim=-1).clamp_min(1.0)
+        nme = err / fw
+        if batch.get("has_lm") is not None:
+            nme = torch.where(batch["has_lm"].bool(), nme, torch.full_like(nme, float("nan")))
+        m["nme"] = nme
+    if lpips_net is not None:
+        m["lpips"] = lpips_net(pred * 2 - 1, y * 2 - 1).view(pred.size(0), -1).mean(dim=1)
+    if id_net is not None:
+        a = F.interpolate(pred, size=(160, 160), mode="bilinear", align_corners=False)
+        b = F.interpolate(y, size=(160, 160), mode="bilinear", align_corners=False)
+        ea, eb = F.normalize(id_net(a), dim=1), F.normalize(id_net(b), dim=1)
+        m["id_cos"] = (ea * eb).sum(1)
+    return m

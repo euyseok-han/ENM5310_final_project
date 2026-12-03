@@ -25,7 +25,7 @@ from fdlib.split import assign_splits
 
 EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 FIELDS = ["sample_id", "gt_id", "identity_id", "kind", "k", "x_path", "y_path", "meta_path",
-          "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale"]
+          "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale", "yaw_deg"]
 
 
 def list_images(root):
@@ -62,6 +62,12 @@ def build_parser():
     ap.add_argument("--eye-dist", type=float, default=0.25, help="inter-iris distance / crop size after alignment")
     ap.add_argument("--eye-y", type=float, default=0.40, help="eye-midpoint height / crop size")
     ap.add_argument("--max-yaw", type=float, default=0.30, help="skip if |yaw ratio| above (0 = frontal)")
+    ap.add_argument("--pose3d", action="store_true",
+                    help="update10: 3D-aware distortion for turned heads (undo yaw -> distort -> re-rotate, "
+                         "far-side damping). Uses --min/--max-yaw-deg instead of --max-yaw.")
+    ap.add_argument("--min-yaw-deg", type=float, default=0.0, help="with --pose3d: skip faces with |yaw| below")
+    ap.add_argument("--max-yaw-deg", type=float, default=45.0, help="with --pose3d: skip faces with |yaw| above")
+    ap.add_argument("--no-far-damp", action="store_true", help="with --pose3d: disable far-side damping (ablation)")
     ap.add_argument("--max-pad", type=float, default=0.15, help="skip if crop leaves the image by more than this fraction")
     ap.add_argument("--severity", default="natural",
                     help="natural|mixed|dramatic|ugly|low|mild|medium|high|<float>. "

@@ -8,6 +8,7 @@ import numpy as np
 from . import distortions as D
 from .degrade import apply_degradation, sample_degradation
 from .landmarks import FaceMesh, alignment_matrix, yaw_ratio
+from . import pose3d as P3
 
 INTERP = {"lanczos4": cv2.INTER_LANCZOS4, "cubic": cv2.INTER_CUBIC}
 _MESH = None
@@ -16,7 +17,7 @@ _MESH = None
 def init_worker(model_path):
     global _MESH
     cv2.setNumThreads(1)
-    _MESH = FaceMesh(model_path)
+    _MESH = FaceMesh(model_path, with_pose=bool((_CFG or {}).get("pose3d")))
 
 
 def _imwrite(path, img, fmt):
@@ -31,12 +32,17 @@ def _r2(a):
 
 
 def load_and_align(path, cfg, mesh=None):
-    """Returns dict(crop_ws, crop, lm_y, M, yaw, pad) or ('skip', reason)."""
+    """Returns dict(crop_ws, crop, lm_y, M, yaw, pad[, pts3_y, yaw_deg]) or a skip reason."""
     mesh = mesh or _MESH
     img = cv2.imread(path, cv2.IMREAD_COLOR)
     if img is None:
         return "read_error"
-    faces = mesh.detect(img)
+    use3d = bool(cfg.get("pose3d"))
+    if use3d:
+        faces3 = mesh.detect3d(img)
+        faces = [f["pts"][:, :2] for f in faces3]
+    else:
+        faces = mesh.detect(img)
     if len(faces) == 0:
         return "no_face"
     if len(faces) > 1:
@@ -44,10 +50,19 @@ def load_and_align(path, cfg, mesh=None):
     lm = faces[0]
     size, ss = cfg["size"], cfg["supersample"]
     W = size * ss
-    M, s = alignment_matrix(lm, W, cfg["eye_dist"], cfg["eye_y"])
     yr = yaw_ratio(lm)
-    if abs(yr) > cfg["max_yaw"]:
+    yaw_deg = 0.0
+    if use3d:
+        yaw_deg = P3.symmetry_frame(faces3[0]["pts"])["yaw_deg"]
+        lo = float(cfg.get("min_yaw_deg") or 0.0)
+        hi = float(cfg.get("max_yaw_deg") if cfg.get("max_yaw_deg") is not None else 45.0)
+        if abs(yaw_deg) > hi:
+            return "yaw_too_large"
+        if abs(yaw_deg) < lo:
+            return "yaw_too_small"
+    elif abs(yr) > cfg["max_yaw"]:
         return "non_frontal"
+    M, s = alignment_matrix(lm, W, cfg["eye_dist"], cfg["eye_y"], yaw_deg=yaw_deg)
     # pre-shrink with INTER_AREA when strongly downscaling (avoids aliasing), then one affine warp
     f = min(1.0, 2.0 * s)
     src = img if f >= 1.0 else cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
@@ -62,10 +77,34 @@ def load_and_align(path, cfg, mesh=None):
     if pad > cfg["max_pad"]:
         return "too_much_padding"
     crop = crop_ws if ss == 1 else cv2.resize(crop_ws, (size, size), interpolation=cv2.INTER_AREA)
+    if use3d:
+        f2 = mesh.detect3d(crop)
+        if len(f2) != 1:
+            return "no_face_after_align" if len(f2) == 0 else "multiple_faces_after_align"
+        pts3 = f2[0]["pts"]
+        fr = P3.symmetry_frame(pts3)
+        return dict(crop_ws=crop_ws, crop=crop, lm_y=pts3[:, :2].copy(), M=M, yaw=yr, pad=pad, scale=s,
+                    pts3_y=pts3, yaw_deg=fr["yaw_deg"], frame=fr)
     faces2 = mesh.detect(crop)
     if len(faces2) != 1:
         return "no_face_after_align" if len(faces2) == 0 else "multiple_faces_after_align"
     return dict(crop_ws=crop_ws, crop=crop, lm_y=faces2[0], M=M, yaw=yr, pad=pad, scale=s)
+
+
+def build_field_3d(al, P, cfg):
+    """update10: canonicalise (undo yaw), build the update9 grouped-clipped field on the
+    frontal canonical landmarks, then pull it back through the z-buffered depth map with
+    far-side damping. Returns (d_img, rscale, rinfo, extra)."""
+    size, G = cfg["size"], cfg["grid"]
+    fr = al["frame"]
+    Lc, _ = P3.canonical_landmarks(al["pts3_y"], fr)
+    gc = D.face_geometry(Lc)
+    d_c, rscale, rinfo = D.build_and_clip_grouped(
+        gc, P, Lc, size, G, cfg["fh_factor"], float(cfg.get("realism_clip", 1.5) or 0),
+        prior=cfg.get("clip_prior"))
+    dn = P3.depth_and_normals(al["pts3_y"], fr, size, G, Lc)
+    d_img = P3.pullback_field(d_c, fr, dn, size, damp=not cfg.get("no_far_damp"))
+    return d_img, rscale, rinfo, dict(canon_mean_disp=float(np.linalg.norm(d_c, axis=-1).mean()))
 
 
 def _resample_jitter(crop_ws, lm_y, cfg, rng):
@@ -106,7 +145,9 @@ def process_one(job):
                      pad_fraction=round(al["pad"], 4), gt_resampled=bool(cfg["gt_resample"]),
                      gt_jitter_px=cfg["gt_jitter_px"] if cfg["gt_resample"] else 0.0,
                      landmarks_y=_r2(lm_y), seed=cfg["seed"], gt_index=gi, y_path=ypath,
-                     gender=gender or "")
+                     gender=gender or "",
+                     pose3d=bool(cfg.get("pose3d")),
+                     yaw_deg=round(float(al.get("yaw_deg", 0.0)), 2) if cfg.get("pose3d") else None)
 
     # decide number of identity pairs so that they are ~id_fraction of ALL pairs
     K = cfg["k"]
@@ -136,9 +177,12 @@ def process_one(job):
                 sigma_scale=float(cfg.get("sigma_scale") or 1.0))
             fscale, dfield, u, resid, jmin = 1.0, None, None, 0.0, 0.0
             n_sigma = float(cfg.get("realism_clip", 1.5) or 0)
-            d_full, rscale, rinfo = D.build_and_clip_grouped(
-                geom, P, lm_y, size, G, cfg["fh_factor"], n_sigma,
-                prior=cfg.get("clip_prior"))
+            if cfg.get("pose3d"):
+                d_full, rscale, rinfo, _x3 = build_field_3d(al, P, cfg)
+            else:
+                d_full, rscale, rinfo = D.build_and_clip_grouped(
+                    geom, P, lm_y, size, G, cfg["fh_factor"], n_sigma,
+                    prior=cfg.get("clip_prior"))
             # update8: scale the already-clipped update7 field by a per-sample
             # global tier. strong ≈ 1.0 leaves the field unchanged.
             if cfg.get("use_tiers"):
@@ -200,7 +244,8 @@ def process_one(job):
                          severity=meta["params"]["severity"] if meta["params"] else 0, split="",
                          gender=gender or "",
                          severity_tier=meta.get("severity_tier") or "",
-                         tier_scale=meta.get("tier_scale", "")))
+                         tier_scale=meta.get("tier_scale", ""),
+                         yaw_deg=meta.get("yaw_deg") if meta.get("yaw_deg") is not None else ""))
     return rows, None
 
 

@@ -68,16 +68,17 @@ def ensure_model(path=None):
 class FaceMesh:
     """Thin wrapper around mediapipe.tasks FaceLandmarker (478 pts incl. iris)."""
 
-    def __init__(self, model_path=None, num_faces=2, min_conf=0.5, max_side=1600):
+    def __init__(self, model_path=None, num_faces=2, min_conf=0.5, max_side=1600, with_pose=False):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
         self.mp = mp
         self.max_side = max_side
+        self.with_pose = bool(with_pose)
         opts = vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=ensure_model(model_path)),
             running_mode=vision.RunningMode.IMAGE, num_faces=num_faces,
             min_face_detection_confidence=min_conf, min_face_presence_confidence=min_conf,
-            output_face_blendshapes=False, output_facial_transformation_matrixes=False)
+            output_face_blendshapes=False, output_facial_transformation_matrixes=self.with_pose)
         self.lm = vision.FaceLandmarker.create_from_options(opts)
 
     def close(self):
@@ -102,6 +103,37 @@ class FaceMesh:
         return out
 
 
+    def detect3d(self, bgr):
+        """Return list of dicts: pts (478,3) in pixel units of `bgr` (z: same scale as x,
+        more negative = closer to camera) and pose (4x4 facial transformation matrix or None)."""
+        h, w = bgr.shape[:2]
+        s = min(1.0, self.max_side / max(h, w))
+        img = bgr if s == 1.0 else cv2.resize(bgr, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+        rgb = np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        res = self.lm.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb))
+        mats = list(getattr(res, "facial_transformation_matrixes", None) or [])
+        out = []
+        for j, f in enumerate(res.face_landmarks):
+            a = np.array([[p.x, p.y, p.z] for p in f], np.float32)
+            a[:, 0] *= img.shape[1] / s
+            a[:, 1] *= img.shape[0] / s
+            a[:, 2] *= img.shape[1] / s
+            M = np.array(mats[j], np.float64).reshape(4, 4) if j < len(mats) else None
+            out.append(dict(pts=a, pose=M))
+        return out
+
+
+def pose_angles(M):
+    """(yaw, pitch, roll) in degrees from a MediaPipe facial transformation matrix.
+    yaw > 0: subject turned toward image-left (their right)."""
+    R = np.asarray(M, float)[:3, :3]
+    R = R / np.linalg.norm(R, axis=0, keepdims=True)
+    yaw = np.degrees(np.arcsin(np.clip(-R[2, 0], -1, 1)))
+    pitch = np.degrees(np.arctan2(R[2, 1], R[2, 2]))
+    roll = np.degrees(np.arctan2(R[1, 0], R[0, 0]))
+    return float(yaw), float(pitch), float(roll)
+
+
 def yaw_ratio(lm):
     """0 for a frontal face; |value| grows with head yaw (nose-tip offset between ear points)."""
     n, a, b = lm[IDX["NOSE_TIP"], 0], lm[IDX["R_EAR"], 0], lm[IDX["L_EAR"], 0]
@@ -109,12 +141,14 @@ def yaw_ratio(lm):
     return float((d1 - d2) / max(d1 + d2, 1e-6))
 
 
-def alignment_matrix(lm, out_px, eye_dist=0.25, eye_y=0.40):
+def alignment_matrix(lm, out_px, eye_dist=0.25, eye_y=0.40, yaw_deg=0.0):
     """Similarity transform (2x3, src->crop) putting the iris centres on a horizontal line,
-    inter-iris distance = eye_dist*out_px, eye midpoint at (0.5, eye_y)*out_px."""
-    p_r, p_l = lm[IDX["R_IRIS"]].astype(np.float64), lm[IDX["L_IRIS"]].astype(np.float64)
+    inter-iris distance = eye_dist*out_px, eye midpoint at (0.5, eye_y)*out_px.
+    yaw_deg (update10): the projected inter-iris distance shrinks ~cos(yaw); divide it out so
+    a turned head gets the same physical scale as a frontal one (no-op at yaw 0)."""
+    p_r, p_l = lm[IDX["R_IRIS"], :2].astype(np.float64), lm[IDX["L_IRIS"], :2].astype(np.float64)
     v = p_l - p_r
-    dist = np.linalg.norm(v)
+    dist = np.linalg.norm(v) / max(np.cos(np.radians(min(abs(float(yaw_deg)), 60.0))), 0.5)
     ang = np.arctan2(v[1], v[0])
     s = eye_dist * out_px / dist
     c, si = np.cos(-ang) * s, np.sin(-ang) * s

@@ -199,6 +199,32 @@ python generate_dataset.py --input celeb_female_8k --identity-map celeb_female_8
 ```
 GT 8000 × k=3 + identity 5% ≈ 2.5만 쌍, 디스크 약 10–15GB, 생성은 workers=8 기준 대략 1–3시간입니다.
 
+## update10: 돌린 얼굴 (yaw 10~45°) — 3D 기준 왜곡 (실험 단계)
+
+정면용 2D 왜곡을 돌린 얼굴에 그대로 쓰면 원근이 맞지 않아요 (먼 쪽 볼이 튀어나가거나, 대칭축이 화면 좌우로 잡힘).
+`--pose3d`를 켜면 다음 순서로 만들어요.
+
+1. MediaPipe 478점을 z까지 받아, 얼굴 좌우 대칭면(3D 정중선)을 찾아 yaw(도)를 계산 (`fdlib/pose3d.py: symmetry_frame`)
+2. 메시를 yaw만큼 되돌려 정면(canonical)으로 만든 뒤, update9 왜곡을 **그대로** 적용 (모든 축, grouped realism clip, 티어, id-fraction 동일)
+3. 정면에서 만든 변위장을 z-buffer 깊이맵을 통해 원래 각도로 되돌림 (pull-back). 다시 투영
+4. 먼 쪽(카메라에서 돌아간 면)은 "정면 대비 잃은 정면성" 비율로 변위를 줄임 (far-side damping)
+5. Jacobian 가드(≥0.5)는 기존과 동일
+
+yaw≈0이면 회전=I, damping=1이라 update9와 같은 장이 나옵니다.
+
+```
+:: yaw 측정 (데이터 계획용)
+python face_distort\measure_yaw.py --src dataset\gt_faces\celeb_female_8k --out test_output\yaw_report --limit 3000
+:: 돌린 얼굴만 고르기 (도 단위)
+python face_distort\select_celebahq_subset.py ... --yaw-deg 10 45 --out dataset\gt_faces\celeb_female_yaw
+:: 생성
+python face_distort\generate_dataset.py --input dataset\gt_faces\celeb_female_yaw --output dataset\dataset_female_yaw_u10 --pose3d --max-yaw-deg 45 ...
+```
+
+참고: 기존 `--max-yaw 0.30`(yaw ratio)은 약 11°, select의 0.15는 약 6°에 해당합니다.
+한계: 45° 이상은 MediaPipe 랜드마크가 무너지고, 60~90° 측면은 별도 모델(3DDFA_V2 등)이 필요합니다.
+주걱턱·코 높이처럼 깊이(z) 방향 변화는 아직 2D 평면 변위로만 표현됩니다.
+
 ## 알려진 한계
 - 얼굴 1개짜리 정면 사진만 처리, 안경/모자/가림 필터 없음(원하면 CelebA attribute `Eyeglasses`, `Wearing_Hat` 등으로 사전 필터).
 - 왜곡 σ·가중치는 손 설계 + 리얼리즘 클립입니다. 실제 인구 공분산과 완전히 같다는 보장은 없고, `estimate_ordinary_dev.py`로 Attractive=-1 통계를 넣으면 더 가까워집니다. 예전처럼 약하게 쓰려면 `--severity low` 또는 `--spec mild`.
