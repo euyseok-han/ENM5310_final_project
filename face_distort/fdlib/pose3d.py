@@ -202,8 +202,88 @@ def visibility(dn, lo=0.15, hi=0.75, a=0.3, blur_cells=4.0):
     return cv2.GaussianBlur(w, (0, 0), blur_cells)
 
 
-def pullback_field(d_canon, frame, dn, size, damp=True):
-    """Map a canonical-frame field (G,G,2) to the image grid. See module docstring."""
+# contour landmark pairs (MediaPipe, left/right of the subject) used to measure each half's width
+_CONTOUR_PAIRS = [(234, 454), (127, 356), (93, 323), (132, 361), (58, 288), (172, 397),
+                  (136, 365), (150, 379), (21, 251), (54, 284), (103, 332), (67, 297)]
+_MIDLINE = [10, 151, 9, 8, 168, 6, 197, 195, 5, 4, 1, 19, 94, 2, 164, 0, 17, 18, 200, 199, 175, 152]
+FAR_YAW_ON = (1.0, 6.0)      # deg: foreshortening factor fades in between these |yaw| (0 at yaw 0)
+FAR_RAMP = (0.02, 0.40)      # fraction of the far half-width over which the factor ramps 1 -> r
+FAR_R_MIN = 0.08            # (applied to r before the gamma power)
+FAR_RAMP_MIN_PX_FRAC = 0.12  # ramp length floor, as a fraction of the near half-width
+FAR_GAMMA = 1.25            # 1.0 = equal relative change far/near; >1 = far side clearly less (never more)
+FAR_RAMP_SHIFT = 0.25       # fraction of the ramp length that lies on the near side of the midline
+FAR_HF_MIN = 0.08           # far half-width floor, as a fraction of the near half-width
+FAR_BLUR_CELLS = 2.5        # smoothing of the factor, in grid cells
+
+
+def _smooth01(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def far_side_factor(pts3, frame, size, G):
+    """v8.4y: horizontal-displacement factor (G,G) float32 in [FAR_R_MIN, 1] for the far
+    (receding) half of a yawed face, plus info dict.
+
+    The canonical field is rotated back with dx_img = dx_can * cos(yaw) on BOTH halves, but the
+    far half is foreshortened in the image: its image half-width (midline -> contour) is much
+    smaller than the near half's, so the same pixel push is a much larger RELATIVE change there.
+    Fix: scale the image-x component on the far side by r(y)**FAR_GAMMA with r(y) = hw_far(y) /
+    hw_near(y), measured from the contour landmarks (gamma 1 -> far_rel == near_rel; 1.25 -> a bit less). The factor is
+    1 on the near side and at the midline (ramps in over FAR_RAMP of the far half-width, no seam)
+    and is exactly 1 at yaw 0 (faded in between FAR_YAW_ON degrees)."""
+    info = dict(r_mean=1.0, gain=0.0, far_sign=0, applied=False)
+    yaw = abs(float(frame.get("yaw_deg", 0.0)))
+    gain = float(_smooth01((yaw - FAR_YAW_ON[0]) / (FAR_YAW_ON[1] - FAR_YAW_ON[0])))
+    info["gain"] = gain
+    if gain <= 0.0 or pts3 is None:
+        return None, info
+    P = np.asarray(pts3, float)
+    mid = P[_MIDLINE]
+    a, b = np.polyfit(mid[:, 1], mid[:, 0], 1)
+    ys, hl, hr = [], [], []
+    for i, j in _CONTOUR_PAIRS:                  # i = image-left landmark, j = image-right landmark
+        m_i, m_j = a * P[i, 1] + b, a * P[j, 1] + b
+        ys.append(0.5 * (P[i, 1] + P[j, 1]))
+        hl.append(m_i - P[i, 0])                 # SIGNED: <= 0 once the far contour has turned behind the midline
+        hr.append(P[j, 0] - m_j)
+    ys, hl, hr = np.array(ys), np.array(hl), np.array(hr)
+    far_sign = -1.0 if np.mean(hl) < np.mean(hr) else 1.0       # -1: image-left half is the far half
+    hf_s, hn_s = (hl, hr) if far_sign < 0 else (hr, hl)
+    keep = hn_s > 4.0
+    if keep.sum() < 5:
+        return None, info
+    o = np.argsort(ys[keep])
+    ys, hn_s, hf_s = ys[keep][o], hn_s[keep][o], hf_s[keep][o]
+
+    def _smooth_interp(yq, yy, vv):
+        v = np.convolve(np.pad(vv, 1, mode="edge"), np.ones(3) / 3.0, mode="valid")
+        return np.interp(yq, yy, v)
+
+    h = size / G
+    gx = (np.arange(G) + 0.5) * h - 0.5
+    X, Y = np.meshgrid(gx, gx)
+    hn_y = np.maximum(_smooth_interp(gx, ys, hn_s), 8.0)
+    hf_y = np.clip(_smooth_interp(gx, ys, hf_s), FAR_HF_MIN * hn_y, hn_y)   # far half never wider than near
+    r_y = np.clip(hf_y / hn_y, FAR_R_MIN, 1.0) ** FAR_GAMMA      # gamma > 1: a little LESS than equal relative change
+    r_y = 1.0 - gain * (1.0 - r_y)
+    mx = (a * gx + b)[:, None]                                  # midline x per image row
+    s = far_sign * (X - mx)                                     # >0 on the far side
+    # ramp 1 -> r over a length Lr = max(0.38*hf, FAR_RAMP_MIN_PX_FRAC*hn) px, starting FAR_RAMP_SHIFT*Lr before the midline
+    # (the absolute floor keeps the slope gentle when the far half is only a sliver, i.e. at ~45 deg)
+    Lr = np.maximum((FAR_RAMP[1] - FAR_RAMP[0]) * hf_y, FAR_RAMP_MIN_PX_FRAC * hn_y)[:, None]
+    s0 = FAR_RAMP[0] * hf_y[:, None] - FAR_RAMP_SHIFT * Lr      # ramp starts slightly on the near side of the midline
+    ramp = _smooth01((s - s0) / np.maximum(Lr, 1.0))
+    fac = 1.0 - (1.0 - r_y[:, None]) * ramp
+    fac = cv2.GaussianBlur(fac.astype(np.float32), (0, 0), FAR_BLUR_CELLS)
+    info.update(r_mean=float(np.mean(r_y)), far_sign=int(far_sign), applied=True)
+    return fac.astype(np.float32), info
+
+
+def pullback_field(d_canon, frame, dn, size, damp=True, far_mode="v84", pts3=None):
+    """Map a canonical-frame field (G,G,2) to the image grid. See module docstring.
+    far_mode 'v84': update10 behaviour. 'foreshorten' (v8.4y): the image-x component on the far
+    half is additionally scaled by far_side_factor(); identical to 'v84' at yaw 0."""
     G = d_canon.shape[0]
     h = size / G
     gx = (np.arange(G) + 0.5) * h - 0.5
@@ -216,6 +296,14 @@ def pullback_field(d_canon, frame, dn, size, damp=True):
                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     d3 = np.concatenate([dc, np.zeros_like(dc[..., :1])], -1)
     di = (d3 @ frame["R"])[..., :2]        # R^T applied to row vectors
+    if far_mode == "foreshorten":
+        fac, _ = far_side_factor(pts3, frame, size, G)
+        if fac is not None:
+            fx = fac if not damp else np.minimum(fac, visibility(dn))   # same cause: do not double count
+            di[..., 0] = di[..., 0] * fx
+            if damp:
+                di[..., 1] = di[..., 1] * visibility(dn)
+            return di.astype(np.float32)
     if damp:
         di = di * visibility(dn)[..., None]
     return di.astype(np.float32)

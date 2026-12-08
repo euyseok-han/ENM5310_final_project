@@ -6,6 +6,7 @@ dataset_*/
 infer_input/
 infer_output/
 test_output/
+preview/
 # Training outputs
 runs/
 *.pt

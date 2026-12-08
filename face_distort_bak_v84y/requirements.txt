@@ -1,0 +1,15 @@
+# generator
+mediapipe>=0.10.14
+opencv-python-headless>=4.8
+numpy>=1.24
+tqdm>=4.60
+
+# training (PyTorch: install a wheel that matches your platform, see README)
+torch>=2.1
+torchvision>=0.16
+pyyaml>=6.0
+tensorboard>=2.14
+
+# optional
+# lpips                 # LPIPS metric (eval); perceptual training uses torchvision VGG16
+# facenet-pytorch       # identity loss / identity cosine (off by default)

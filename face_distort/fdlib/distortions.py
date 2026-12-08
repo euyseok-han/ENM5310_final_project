@@ -19,6 +19,49 @@ from pathlib import Path
 
 from .landmarks import GROUPS, IDX, forehead_points
 
+DATASET_VERSION = "v8.4m3"
+
+# ---- v8.1 width controls (ONLY face_width / width_asym; all other axes are unchanged from v7) ----
+# User-approved visual reference: preview_u12 --isolate --force-strength 1.9
+#   (amt = sigma * 0.30 * 1.15 * 1.9 = 0.03146, plus isolate width_follow=0.60).
+# The v8 zip's sampler max (0.2055 amt after tail / +55% ramp / +50% boost, Jacobian relaxed)
+# was ~6x stronger than that preview. v8.1 caps the *sampler* so the realized maximum is
+# ~0.90x the 1.9 preview, never above it. WIDTH_MAX_BOOST is disabled. The v7 high-z +55%
+# ramp and heavy tail still run, then the cap clips the rare upper tail.
+#
+# The earlier v8 Jacobian relaxation (protected_zone / BG_MIN_JAC) and WIDTH_CLIP_MULT and
+# invert_flow iteration bump are REVERTED so non-width warps (and mixed samples' non-width
+# components under the v7 jac clamp) match v7 exactly.
+
+PREVIEW_19_AMT = round(0.048 * 0.30 * 1.15 * 1.9, 5)  # 0.03146; isolate --force-strength 1.9
+WIDTH_AMT_MAX = round(1.15 * PREVIEW_19_AMT, 5)     # v8.2: 0.03618 (+28% vs v8.1); dataset widen/narrow cap
+PREVIEW_19_ASYM_AMT = 0.11                           # isolate --force-width-asym floors to this
+WIDTH_ASYM_AMT_MAX = round(0.90 * PREVIEW_19_ASYM_AMT, 5)  # 0.099; slightly below the 1.9 strong preview
+
+WIDTH_MAX_BOOST = 0.0        # disabled in v8.1 (v8 was 0.50; caused the overshoot with the jac change)
+WIDTH_BOOST_LO_Z = 1.20      # unused while BOOST=0; kept so face_width_sample_limits stays defined
+WIDTH_AMT_REF = 0.137        # v7 jac-limited amt, kept for documentation only
+
+WIDTH_ASYM_TIERS = ("mild", "strong", "extreme")
+DEFAULT_WIDTH_ASYM_TIER_PROBS = (0.50, 0.43, 0.07)   # extreme (opposite direction) is rare
+WIDTH_ASYM_WEAK_MUL = {
+    "mild": (0.30, 0.60),        # weak side moves 30-60% as much -> clearly different, not extreme
+    "strong": (0.0, 0.0),        # weak side does not move at all
+    "extreme": (-0.70, -0.30),   # weak side moves the OPPOSITE way (rare)
+}
+# Floor so an asym sample is visible, but never above WIDTH_ASYM_AMT_MAX.
+WIDTH_ASYM_MIN_AMT = (0.055, 0.099)
+WIDTH_ASYM_PREVIEW_FLOOR = 0.11  # preview --force-width-asym without --force-max (legacy 1.9 command)
+
+# v8.3: width/asym unchanged from v8.2 (WIDTH_AMT_MAX=0.03618, narrow_frac=0.12,
+# tiers 0.50/0.43/0.07, asym cap 0.099). New: cap flat_jawline at the same
+# absolute max as symmetric face_width; morph uses DEFAULT_MORPH_SCALE * morph_scale
+# so --morph-scale 1.0 is the designed 0.24 (v8.2 passed 1.0 raw, ~4.2x too strong);
+# morph face_w is clipped to ±WIDTH_AMT_MAX; --force-max is defined for every axis.
+FLAT_JAW_AMT_MAX = WIDTH_AMT_MAX  # 0.03618; Sky t186u
+NOSE_DEVIATE_AMT_MAX = 0.06      # v8.3c: Sky t191u (0.09 still too bent on some faces)
+JAW_ROUND_AMT_MAX = 1.0          # v8.4m3: jaw_rounding is a blend fraction toward a round arc (1 = on the arc)
+
 # name: probability p, gaussian sigma, mode ('signed' | 'pos' | 'neg'); values clipped at ±2σ.
 # Distances are fractions of face width fw; scale changes are relative (0.10 = 10%).
 #  +y is down, +x is to the viewer's right (subject's left).
@@ -31,7 +74,7 @@ DEFAULT_SPEC = {
     "eye_opening":     dict(p=0.55, sigma=0.28, mode="neg"),     # 세로/눈꺼풀 틈 축소 (가우시안, update7 강화)
     "eye_size":        dict(p=0.0,  sigma=0.090, mode="neg"),     # legacy; natural에서는 끔 (width+opening으로 분리)
     "eye_tilt":        dict(p=0.60, sigma=0.050, mode="pos"),     # 눈꼬리 처짐
-    "eye_tilt_asym":   dict(p=0.55, sigma=0.034, mode="pos"),     # 한쪽만 추가 처짐 (매 샘플)
+    "eye_tilt_asym":   dict(p=0.55, sigma=0.034, mode="pos"),     # 한쪽만 추가 처짐 (v8.4: p로 켜짐)
     "eye_distance":    dict(p=0.32, sigma=0.028, mode="pos"),     # 미간 벌어짐 (update3)
     "eye_vertical":    dict(p=0.35, sigma=0.016, mode="pos"),     # 눈 위치 하강
     "eye_asym_shift":  dict(p=0.55, sigma=0.036, mode="signed"),  # 한쪽 눈 위/아래 (update9 약간 강화)
@@ -41,16 +84,16 @@ DEFAULT_SPEC = {
     "brow_tilt":       dict(p=0.35, sigma=0.018, mode="pos"),     # 눈썹 꼬리 처짐
     "brow_arch":       dict(p=0.22, sigma=0.014, mode="pos"),     # 아치 납작 (중간이 내려감)
     # --- nose / midface / mouth ---
-    "nostril_width":   dict(p=0.70, sigma=0.120, mode="pos"),     # 콧볼 확대
-    "nose_length":     dict(p=0.60, sigma=0.055, mode="pos", tail="heavy"),  # 코 길어짐
-    "nose_tip_width":  dict(p=0.30, sigma=0.140, mode="pos"),     # 코끝 넓어짐
-    "nose_bridge_width": dict(p=0.32, sigma=0.050, mode="pos"),   # 콧대 넓어짐
+    "nostril_width":   dict(p=0.40, sigma=0.080, mode="pos"),     # 콧볼 확대 (v8.4: p0.70→0.40, σ0.120→0.080)
+    "nose_length":     dict(p=0.45, sigma=0.055, mode="pos", tail="heavy"),  # 코 길어짐 (v8.4: p0.60→0.45)
+    "nose_tip_width":  dict(p=0.25, sigma=0.090, mode="pos"),     # 코끝 넓어짐 (v8.4: p0.30→0.25, σ0.140→0.090)
+    "nose_bridge_width": dict(p=0.25, sigma=0.035, mode="pos"),   # 콧대 넓어짐 (v8.4: p0.32→0.25, σ0.050→0.035)
     "nose_vertical":   dict(p=0.30, sigma=0.028, mode="pos"),     # 코 전체 하강
-    "nose_deviate":    dict(p=0.65, sigma=0.075, mode="pos", tail="heavy"),  # 콧대 휨/C커브 (update9 강화)
+    "nose_deviate":    dict(p=0.30, sigma=0.075, mode="pos", tail="heavy"),  # 콧대 휨/C커브 (v8.4: p0.65→0.30; σ/cap 0.06 유지)
     "nose_axis_tilt":  dict(p=0.55, sigma=0.045, mode="pos"),     # 콧대 축 기울기
     "nose_ala_asym":   dict(p=0.55, sigma=0.040, mode="pos"),     # 한쪽 콧볼 더 크거나 높음
-    "midface_length":  dict(p=0.55, sigma=0.048, mode="pos", tail="heavy"),  # 중안부 길어짐
-    "philtrum_length": dict(p=0.60, sigma=0.048, mode="pos", tail="heavy"),  # 인중 길어짐
+    "midface_length":  dict(p=0.30, sigma=0.030, mode="pos"),     # 중안부 길어짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
+    "philtrum_length": dict(p=0.35, sigma=0.048, mode="pos"),     # 인중 길어짐 (v8.4: p0.60→0.35, heavy 제거)
     "mouth_width":     dict(p=0.28, sigma=0.100, mode="neg"),     # 입 좁아짐
     "lips_thin":       dict(p=0.22, sigma=0.160, mode="pos"),     # 입술 전체 얇아짐
     "upper_lip_thin":  dict(p=0.28, sigma=0.150, mode="pos"),     # 윗입술만
@@ -63,28 +106,33 @@ DEFAULT_SPEC = {
     "mouth_vertical":  dict(p=0.45, sigma=0.018, mode="pos"),     # 입 위치 하강
     # --- jaw / chin / cheeks / forehead ---
     "jaw_width":       dict(p=0.70, sigma=0.038, mode="bimodal"), # 너무 넓거나 너무 좁음 (둘 다 못생김)
-    "chin_length":     dict(p=0.45, sigma=0.055, mode="pos", tail="heavy"),  # 턱이 커/길어짐
-    "chin_tip_length": dict(p=0.50, sigma=0.050, mode="pos", tail="heavy"),  # 턱끝만 길어짐 (jaw와 분리)
+    "chin_length":     dict(p=0.30, sigma=0.0385, mode="pos"),    # 턱이 커/길어짐 (v8.4: p0.45→0.30, σ0.055→0.0385 (×0.7), heavy 제거)
+    "chin_tip_length": dict(p=0.30, sigma=0.035, mode="pos"),     # 턱끝만 길어짐 (v8.4: p0.50→0.30, σ0.050→0.035 (×0.7), heavy 제거)
     "chin_protrusion": dict(p=0.50, sigma=0.045, mode="pos", tail="heavy"),  # 주걱턱 (2D: 턱끝 길고 볼록, 턱입술고랑 하강)
     "chin_width":      dict(p=0.40, sigma=0.030, mode="pos"),     # 턱 가로가 커짐
     "gonial_angle":    dict(p=0.28, sigma=0.024, mode="pos"),     # 각진 턱 (gonion 아래·바깥)
-    "cheek_width":     dict(p=0.18, sigma=0.024, mode="pos"),     # 중안면 넓어짐
+    # update12: flatten a V-jaw into a straighter / boxier jawline (weak chin + wide side jaw).
+    # independent_p: even under sample_all, only this fraction of samples get it
+    # (avoids teaching "every wide jaw should be V-lined").
+    "flat_jawline":    dict(p=0.28, sigma=0.080, mode="pos", independent_p=True),
+    "cheek_width":     dict(p=0.30, sigma=0.028, mode="bias_pos", narrow_frac=0.12),  # update12b: widen or narrow
     "cheek_drop":      dict(p=0.28, sigma=0.024, mode="pos"),     # 광대 하강
     "cheekbone_pointed": dict(p=0.35, sigma=0.022, mode="pos"),   # 뾰족/각진 광대
     "cheekbone_protrusion": dict(p=0.35, sigma=0.026, mode="pos"),# 돌출 광대 (더 넓은 측면 볼륨)
     "cheekbone_prominence": dict(p=0.0, sigma=0.026, mode="pos"), # legacy alias → protrusion
     "cheek_puff":      dict(p=0.50, sigma=0.034, mode="pos"),     # 볼살
-    "lower_face_scale": dict(p=0.55, sigma=0.048, mode="pos", tail="heavy"),  # 하안부 비율 커짐
+    "lower_face_scale": dict(p=0.30, sigma=0.030, mode="pos"),    # 하안부 비율 커짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
     "double_chin":     dict(p=0.40, sigma=0.034, mode="pos", tail="heavy"),  # 대부분 보통, 일부는 심한 이중턱
     "face_asymmetry":  dict(p=0.40, sigma=0.018, mode="pos"),     # 한쪽 얼굴 살짝
     "brow_height_asym": dict(p=0.55, sigma=0.022, mode="signed"), # 한쪽 눈썹 높이
     "chin_shift":      dict(p=0.55, sigma=0.018, mode="signed"), # 턱/턱선 가벼운 횡이동
-    "forehead_height": dict(p=0.50, sigma=0.048, mode="pos", tail="heavy"),  # 이마 높아짐(헤어라인 상승). update9: 모델이 큰 이마를 줄이도록
-    "forehead_width":  dict(p=0.22, sigma=0.030, mode="pos"),
-    "face_width":      dict(p=0.55, sigma=0.048, mode="pos", tail="heavy",
-                            wh_couple=True),                      # 얼굴 가로: 길이 축과 동급 (광대+볼+턱)
-    "face_length":     dict(p=0.55, sigma=0.048, mode="pos", tail="heavy"),  # 얼굴 세로 (폭과 같은 세기)
-    "face_thirds":     dict(p=0.55, sigma=0.040, mode="pos", tail="heavy"),  # 이마:중안:하안 비율 불균형
+    "forehead_height": dict(p=0.82, sigma=0.078, mode="pos", tail="heavy"),  # update12: taller forehead more often/stronger so the model shrinks a large forehead
+    "forehead_width":  dict(p=0.70, sigma=0.038, mode="pos", tail="heavy"),  # update12b: lower σ; smooth broad width, no corner horns
+    "face_width":      dict(p=0.55, sigma=0.048, mode="bias_pos", narrow_frac=0.12,
+                            tail="heavy", tail_p=0.30, tail_lo=2.55, tail_hi=3.50,
+                            wh_couple=True),                      # update12b: 65/35 widen/narrow; heavier tail (~+50% cap)
+    "face_length":     dict(p=0.35, sigma=0.048, mode="pos"),     # 얼굴 세로 (v8.4: p0.55→0.35, heavy 제거)
+    "face_thirds":     dict(p=0.35, sigma=0.040, mode="pos"),     # 이마:중안:하안 비율 불균형 (v8.4: p0.55→0.35, heavy 제거)
     "face_lf_warp":    dict(p=0.20, sigma=0.010, mode="pos"),
     "ordinary_dev":    dict(p=0.55, sigma=0.40, mode="pos"),
 }
@@ -111,7 +159,7 @@ SEVERITY = {"low": 0.55, "mild": 0.55, "medium": 1.0, "high": 1.35}
 SEVERITY_RANGES = {
     "mixed": (0.65, 1.40),
     "dramatic": (1.00, 1.90),
-    "natural": (0.85, 1.15),       # all types on; per-type strength is random (most weak)
+    "natural": (0.85, 1.15),       # each type on with its own p (v8.4); per-type strength is random (most weak)
     "ugly": (0.90, 1.35),          # same all-on scheme, slightly stronger; still realism-clipped
 }
 
@@ -285,6 +333,52 @@ def format_tier_settings(probs=None, scales=None, names=TIER_NAMES):
     return ", ".join(bits)
 
 
+# v8.4m male-only overrides (see CHANGELOG_v8.md "v8.4m"). Female settings are untouched.
+# Sky t218u: male attractiveness is an inverted U on many axes (jaw too wide OR too narrow,
+# chin/face too long OR too short, eyes too small OR too big). The GT is a celebrity, i.e. near
+# the optimum, so the main male axes are TWO-SIDED around the GT ("bias_pos" + narrow_frac =
+# share of the narrowing/shortening side). Male celebs already sit at the wide / strong-jaw end,
+# Sky t232u: two-sided axes keep the SAME max magnitude on both sides (no pos_mult reduction);
+# only eye enlargement keeps a smaller cap (reverse_scale).
+MALE_SPEC_OVERRIDES = {
+    # --- width (two-sided, same max both sides) ---
+    "face_width":      dict(mode="bias_pos", narrow_frac=0.40),  # F: 88/12 widen; M: 60/40 widen/narrow
+    "jaw_width":       dict(mode="bias_pos", narrow_frac=0.50),  # 50/50, equal max
+    "chin_width":      dict(mode="bias_pos", narrow_frac=0.55),  # 45/55 widen/narrow; p/σ = female
+    "gonial_angle":    dict(mode="bias_pos", narrow_frac=0.55),  # neg = soft/obtuse angle; pos = squarer
+    # --- length (two-sided, same max both sides) ---
+    "chin_length":     dict(mode="bias_pos", narrow_frac=0.50),  # short/weak chin AND long chin
+    "chin_tip_length": dict(mode="bias_pos", narrow_frac=0.50),  # short OR long chin tip (p0.30 shared)
+    "lower_face_scale": dict(mode="bias_pos", narrow_frac=0.40),  # heavy OR small lower third
+    "face_length":     dict(mode="bias_pos", narrow_frac=0.30),                 # mostly too long; 30% too short (wide_short also exists)
+    "chin_protrusion": dict(p=0.25),                                            # p0.50->0.25: projecting chin is masculine; keep real prognathism
+    # --- eyes (two-sided; enlargement capped) ---
+    "eye_width":       dict(reverse_frac=0.30, reverse_scale=0.55, lock_exempt=True),   # 30% bigger, max 0.55x of shrink max
+    "eye_opening":     dict(reverse_frac=0.25, reverse_scale=0.50, lock_exempt=True),   # 25% wider-open, max 0.50x
+    # --- brows ---
+    "brow_eye_gap":    dict(mode="pos", p=0.35, sigma=0.024),  # brows up (unchanged from v8.4y male)
+    "brow_arch":       dict(mode="neg"),                       # more arched / peaked (flat = masculine)
+    # --- jaw flatten (lower p than female; amt already scales by jaw pointedness) ---
+    "flat_jawline":    dict(p=0.15),                           # retract/blunt chin + boxy flare; lower p so men are not V-lined
+    # --- v8.4m3 (Sky t236u) ---
+    "eye_distance":    dict(mode="bias_pos", narrow_frac=0.35),  # wide-set 65 / close-set 35, same max both sides
+    "forehead_height": dict(profile="shift"),                  # same p/σ; hair above the hairline slides up instead of
+                                                                # being squeezed (v8.4 band profile lost ~2/3 to the Jacobian guard)
+}
+
+# v8.4m3 male-only NEW axes (Sky t236u). Not in DEFAULT_SPEC, so female / "all" specs and their
+# rng streams are untouched. Appended at the end of the male spec by spec_for_gender("male").
+MALE_EXTRA_AXES = {
+    # round, angle-less jaw: jaw contour (gonion -> chin) blended toward a U-shaped elliptic arc
+    # anchored at 132/361 and the chin tip. Value = blend fraction (0..1), not fw.
+    "jaw_rounding":    dict(p=0.35, sigma=2.0, mode="pos"),
+    # M-shaped temple recession: hairline corners move up, central hairline stays
+    "hairline_recede": dict(p=0.35, sigma=0.10, mode="pos"),
+    # jowls / soft jaw-neck border: lateral jaw body + under-jaw tissue drop and flare (fw)
+    "jowl_sag":        dict(p=0.25, sigma=0.065, mode="pos"),
+}
+
+
 def spec_for_gender(gender="all", base=None):
     """Copy of `base` (default DEFAULT_SPEC) with attractiveness-norm directions
     set per gender. Shared types (eye tilt, nose/philtrum length, alars, smaller
@@ -304,16 +398,27 @@ def spec_for_gender(gender="all", base=None):
         if "brow_eye_gap" in spec:
             spec["brow_eye_gap"].update(mode="neg", p=0.40, sigma=0.024)
         if "chin_length" in spec:
-            spec["chin_length"].update(mode="pos", p=0.45, sigma=0.055)
+            # v8.4: mode only; p/sigma come from DEFAULT_SPEC (the old p0.45/σ0.055 override
+            # silently undid the v8.4 chin tuning)
+            spec["chin_length"].update(mode="pos")
         if "chin_width" in spec:
             spec["chin_width"].update(mode="pos", p=0.42, sigma=0.030)
     elif g == "male":
-        if "brow_eye_gap" in spec:
-            spec["brow_eye_gap"].update(mode="pos", p=0.35, sigma=0.024)
-        if "chin_length" in spec:
-            spec["chin_length"].update(mode="pos", p=0.42, sigma=0.052)
-        if "chin_width" in spec:
-            spec["chin_width"].update(mode="pos", p=0.40, sigma=0.028)
+        # v8.4m: male = separate model. The model learns the INVERSE of every warp, so any
+        # warp that makes a man look more masculine/attractive here would teach the model to
+        # feminize/weaken real men. Lower-face directions are flipped to the weak side;
+        # everything else (eyes, nose frequencies, mouth, width, forehead, Bernoulli p gating,
+        # far-side foreshorten) is the shared v8.4/v8.4y spec. p/sigma come from DEFAULT_SPEC
+        # unless listed in MALE_SPEC_OVERRIDES.
+        for k, upd in MALE_SPEC_OVERRIDES.items():
+            if k in spec:
+                spec[k].update(upd)
+        # v8.4m3: male-only axes (idempotent: pipeline.py applies spec_for_gender again per job)
+        for k, v in MALE_EXTRA_AXES.items():
+            if k in spec:
+                spec[k].update(v)
+            else:
+                spec[k] = dict(v)
     return spec
 
 
@@ -345,18 +450,248 @@ def _natural_z(rng, mode, clip=2.0):
         return -mag
     if mode == "bimodal":
         return mag if rng.random() < 0.5 else -mag
+    if mode == "bias_pos":
+        # pos_frac is stashed on the function by the caller (default 0.65)
+        pf = float(getattr(_natural_z, "_pos_frac", 0.65) or 0.65)
+        return mag if rng.random() < pf else -mag
     return float(np.clip(rng.normal(0.0, 0.55), -clip, clip))
+
+
+
+def face_width_sample_limits(spec=None, sigma_scale=0.30, severity_hi=None, strength_clip=2.0):
+    """Exact largest face_width values `sample_params` can produce, as (narrow_min, widen_max).
+
+    Includes heavy tail, the v7 +55% high-z ramp, WIDTH_MAX_BOOST (0 in v8.1), and WIDTH_AMT_MAX.
+    This is the *symmetric* dataset cap (the isolate 1.9 preview x 0.90). Asym samples may go up
+    to WIDTH_ASYM_AMT_MAX — see that constant. Does not include width_follow / realism-clip / jac.
+    """
+    spec = spec or DEFAULT_SPEC
+    s = dict(spec.get("face_width") or {})
+    if severity_hi is None:
+        severity_hi = float((SEVERITY_RANGES.get("natural") or (0.85, 1.15))[1])
+    sigma = float(s.get("sigma") or 0.048)
+    zmax = float(strength_clip)
+    base = zmax * sigma * float(sigma_scale) * float(severity_hi)
+    if s.get("tail") == "heavy":
+        base *= float(s.get("tail_hi", 2.35))
+    lo_z, hi_z = 0.85, max(zmax, 0.86)
+    tt = float(np.clip((zmax - lo_z) / (hi_z - lo_z), 0.0, 1.0))
+    tt = tt * tt * (3.0 - 2.0 * tt)
+    raw = base * (1.0 + 0.55 * tt)
+    t2 = float(np.clip((zmax - WIDTH_BOOST_LO_Z) / (max(hi_z, WIDTH_BOOST_LO_Z + 0.01) - WIDTH_BOOST_LO_Z), 0.0, 1.0))
+    t2 = t2 * t2 * (3.0 - 2.0 * t2)
+    widen = raw * (1.0 + WIDTH_MAX_BOOST * t2)
+    narrow = -raw * (1.0 + WIDTH_MAX_BOOST * t2) if WIDTH_MAX_BOOST else -raw
+    widen = min(widen, float(WIDTH_AMT_MAX))
+    narrow = max(narrow, -float(WIDTH_AMT_MAX))
+    return (round(float(narrow), 5), round(float(widen), 5))
+
+
+def isolate_face_width_amt(sigma_scale=0.30, strength=1.9, sigma=None, spec=None):
+    """Amount used by preview_u12 --isolate --force-strength (no tail, no ramps, no cap).
+
+    amt = sigma * sigma_scale * 1.15 * strength.  Default strength 1.9 is the visual reference
+    the v8.1 dataset cap is calibrated to (~0.90x), not a formula for the dataset max itself.
+    """
+    if sigma is None:
+        sigma = float(((spec or DEFAULT_SPEC).get("face_width") or {}).get("sigma") or 0.048)
+    return round(float(sigma) * float(sigma_scale) * 1.15 * float(strength), 5)
+
+
+
+
+def effective_morph_scale(morph_scale=1.0):
+    """User --morph-scale (default 1.0) times the designed DEFAULT_MORPH_SCALE (0.24)."""
+    from .western_pop import DEFAULT_MORPH_SCALE
+    return float(DEFAULT_MORPH_SCALE) * float(morph_scale)
+
+
+def clip_morph_deltas(deltas, face_w_cap=None):
+    """Clip morph face_w to ±WIDTH_AMT_MAX so the morph layer cannot out-widen the named cap."""
+    if not deltas:
+        return {} if not deltas else deltas
+    cap = float(WIDTH_AMT_MAX if face_w_cap is None else face_w_cap)
+    out = dict(deltas)
+    if "face_w" in out:
+        out["face_w"] = round(float(np.clip(float(out["face_w"]), -cap, cap)), 5)
+    return out
+
+
+def sample_dataset_morph(rng, morph_scale=1.0, occ=None, clip=None, face_w_cap=None):
+    """Same morph draw the dataset uses: effective scale, dataset occupancy, face_w cap."""
+    from .western_pop import sample_morph_deltas, DEFAULT_MORPH_P, DEFAULT_MORPH_CLIP
+    deltas = sample_morph_deltas(
+        rng,
+        scale=effective_morph_scale(morph_scale),
+        occ=DEFAULT_MORPH_P if occ is None else float(occ),
+        clip=DEFAULT_MORPH_CLIP if clip is None else float(clip),
+    )
+    return clip_morph_deltas(deltas, face_w_cap=face_w_cap)
+
+
+# Less-attractive signs for --force-max morph preview (match named-axis conventions).
+MORPH_UGLY_SIGN = {
+    "face_w": 1.0, "face_h": 1.0, "midface": 1.0, "philtrum": 1.0, "chin_len": 1.0,
+    "jaw_w": 1.0, "eye_w": -1.0, "eye_dist": 1.0, "temple_gap": 1.0,
+    "nose_w": 1.0, "nose_len": 1.0, "mouth_w": -1.0, "eye_tilt": 1.0, "gonial": 1.0,
+}
+
+
+def morph_trait_maxima(morph_scale=1.0, clip=None, face_w_cap=None):
+    """Unsigned per-trait max at z=clip with effective scale (DEFAULT_MORPH_SCALE * morph_scale)."""
+    from .western_pop import POP_TRAITS, DEFAULT_MORPH_CLIP
+    z = float(DEFAULT_MORPH_CLIP if clip is None else clip)
+    scale = effective_morph_scale(morph_scale)
+    cap = float(WIDTH_AMT_MAX if face_w_cap is None else face_w_cap)
+    out = {}
+    for name, s in POP_TRAITS.items():
+        if s["kind"] == "deg":
+            m = z * float(s["sd_deg"]) * float(s.get("mult", 1.0)) * scale
+        else:
+            m = z * float(s["cv"]) * float(s.get("mult", 1.0)) * scale
+        if name == "face_w":
+            m = min(m, cap)
+        out[name] = round(float(m), 5)
+    return out
+
+
+def morph_deltas_at_max(morph_scale=1.0, clip=None, face_w_cap=None, signs=None):
+    """Every morph trait on at z=clip, ugly signs, corrected scale, face_w clipped."""
+    maxima = morph_trait_maxima(morph_scale, clip=clip, face_w_cap=face_w_cap)
+    signs = signs or MORPH_UGLY_SIGN
+    return {name: round(float(signs.get(name, 1.0)) * float(m), 5) for name, m in maxima.items()}
+
+
+def axis_sample_max(key, spec=None, sigma_scale=0.30, severity_hi=None, strength_clip=2.0,
+                    force_sign=None):
+    """Largest values `sample_params` can produce for one named axis, as (lo, hi).
+
+    Same ingredients as the sampler at its extremes: z = strength_clip, natural
+    severity high end, heavy-tail tail_hi, face_width ramps, then WIDTH_AMT_MAX /
+    FLAT_JAW_AMT_MAX and reverse_scale (skipped when `force_sign` locks the key).
+    Does not include realism-clip, jacobian, aspect-mode damping, or competing-axis
+    damp (those only shrink amounts). Asym face_width may still go to
+    WIDTH_ASYM_AMT_MAX; this helper reports the symmetric cap. For region_morph
+    use morph_trait_maxima() instead.
+    """
+    if key == "region_morph":
+        raise ValueError("region_morph has per-trait maxima; use morph_trait_maxima()")
+    spec = spec or DEFAULT_SPEC
+    s0 = dict(spec.get(key) or {})
+    if s0.get("lock_exempt") and force_sign and key in force_sign:
+        force_sign = {k: v for k, v in force_sign.items() if k != key}
+    lo, hi = _axis_sample_max_raw(key, spec, sigma_scale, severity_hi, strength_clip, force_sign)
+    # v8.4m asymmetric side caps (see sample_params)
+    return (round(float(lo) * float(s0.get("neg_mult", 1.0)), 5),
+            round(float(hi) * float(s0.get("pos_mult", 1.0)), 5))
+
+
+def _axis_sample_max_raw(key, spec, sigma_scale, severity_hi, strength_clip, force_sign):
+    if severity_hi is None:
+        severity_hi = float((SEVERITY_RANGES.get("natural") or (0.85, 1.15))[1])
+    if key not in spec:
+        raise KeyError(f"unknown axis {key}")
+    s = dict(spec.get(key) or {})
+    mode = s.get("mode", "signed")
+    if force_sign and key in force_sign:
+        mode = force_sign[key]
+    sigma = float(s.get("sigma") or 0.0)
+    zmax = float(strength_clip)
+    base = zmax * sigma * float(sigma_scale) * float(severity_hi)
+    if s.get("tail") == "heavy":
+        base *= float(s.get("tail_hi", 2.35))
+    if key == "face_width":
+        return face_width_sample_limits(spec, sigma_scale=sigma_scale,
+                                        severity_hi=severity_hi, strength_clip=strength_clip)
+    mag = float(base)
+    if key == "flat_jawline":
+        mag = min(mag, float(FLAT_JAW_AMT_MAX))
+        return (0.0, round(mag, 5))
+    if key == "nose_deviate":
+        mag = min(mag, float(NOSE_DEVIATE_AMT_MAX))
+        return (0.0, round(mag, 5))
+    if key == "jaw_rounding":
+        mag = min(mag, float(JAW_ROUND_AMT_MAX))
+        return (0.0, round(mag, 5))
+    locked = bool(force_sign and key in force_sign)
+    rf = s.get("reverse_frac")
+    rs = s.get("reverse_scale")
+    can_reverse = (mode in ("pos", "neg") and not locked and rf is not None and float(rf) > 0)
+    rev_mag = (mag * float(rs if rs is not None else 1.0)) if can_reverse else None
+    if mode == "pos":
+        lo = -rev_mag if rev_mag is not None else 0.0
+        hi = mag
+    elif mode == "neg":
+        lo = -mag
+        hi = rev_mag if rev_mag is not None else 0.0
+    else:
+        lo, hi = -mag, mag
+    # sample_params face_aspect_mode "wide_short" flips face_length to -abs when
+    # face_width.wh_couple is on (natural default). The max magnitude is unchanged.
+    if key == "face_length" and (spec.get("face_width") or {}).get("wh_couple"):
+        lo, hi = -mag, mag
+    return (round(float(lo), 5), round(float(hi), 5))
+
+
+def axis_force_max_amt(key, spec=None, sigma_scale=0.30, sign="+", **kw):
+    """Signed dataset-maximum amount to use in a --force-max preview of `key`.
+
+    `sign` is used for two-sided axes (face_width, signed, bimodal, bias_pos):
+    '+' takes hi, '-' takes lo. One-sided pos/neg axes always use their ugly
+    direction (hi for pos, lo for neg) unless a reverse side exists and sign='-'.
+    """
+    lo, hi = axis_sample_max(key, spec, sigma_scale=sigma_scale, **kw)
+    spec = spec or DEFAULT_SPEC
+    mode = (spec.get(key) or {}).get("mode", "signed")
+    fs = kw.get("force_sign") or {}
+    if fs and key in fs:
+        mode = fs[key]
+    want_neg = str(sign) in ("-", "neg", "narrow")
+    # v8.4m: male eye_width / eye_opening are two-sided (capped enlargement); '+' shows that side
+    if (spec.get(key) or {}).get("lock_exempt") and mode == "neg" and str(sign) in ("+", "pos") and hi > 0:
+        return hi
+    if mode == "neg" and not want_neg:
+        return lo
+    if mode == "pos" and want_neg:
+        return lo  # 0 unless reverse is allowed
+    return lo if want_neg else hi
+
+
+def dataset_axis_max_table(spec=None, sigma_scale=0.30, severity_hi=None, strength_clip=2.0,
+                           force_sign=None):
+    """(lo, hi) for every named axis in `spec`, plus morph_trait_maxima under 'region_morph'."""
+    spec = spec or DEFAULT_SPEC
+    out = {}
+    for key in spec:
+        out[key] = axis_sample_max(key, spec, sigma_scale=sigma_scale, severity_hi=severity_hi,
+                                   strength_clip=strength_clip, force_sign=force_sign)
+    out["region_morph"] = morph_trait_maxima()
+    return out
+
+
+def parse_width_asym_tier_probs(values=None):
+    """Normalise (mild, strong, extreme) probabilities. None -> DEFAULT_WIDTH_ASYM_TIER_PROBS."""
+    if values is None:
+        return tuple(DEFAULT_WIDTH_ASYM_TIER_PROBS)
+    xs = [float(v) for v in values]
+    if len(xs) != len(WIDTH_ASYM_TIERS) or any(v < 0 for v in xs) or sum(xs) <= 0:
+        raise ValueError(f"width asym tier probs need {len(WIDTH_ASYM_TIERS)} non-negative numbers, got {values}")
+    t = float(sum(xs))
+    return tuple(v / t for v in xs)
 
 
 def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
                   min_active=2, max_active=6, peak_active=None, gender="",
                   reverse_frac=0.0, reverse_scale=0.5, force_sign=None,
-                  sample_all=False, sigma_scale=1.0, strength_clip=2.0):
+                  sample_all=False, sigma_scale=1.0, strength_clip=2.0,
+                  morph_scale=1.0, width_asym_prob=0.18, width_asym_tier_probs=None):
     """Sample distortion amounts.
 
     Default (sample_all=False): pick n types then a clipped-gaussian amount.
-    sample_all=True (`natural`/`ugly`): every type with p>0 is applied, each
-    with its own mostly-weak Beta strength (a few come out strong).
+    sample_all=True (`natural`/`ugly`): v8.4: every axis is switched on independently
+    with probability p * p_scale (Bernoulli); an axis that is on gets its own
+    mostly-weak Beta strength (a few come out strong). (v8.3c and earlier turned
+    every p>0 axis on in every sample.)
 
     `reverse_frac`: for one-sided types, with this probability flip to the
     opposite of the 'ugly' direction, at `reverse_scale`. Forced signs are
@@ -364,6 +699,9 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
     """
     spec = spec or DEFAULT_SPEC
     force_sign = dict(force_sign or {})
+    # v8.4m: an axis marked lock_exempt (male eye_width / eye_opening) is two-sided even when
+    # --force-sign / UPDATE3_LOCKS lock it. No DEFAULT_SPEC / female axis has this key.
+    force_sign = {k: v for k, v in force_sign.items() if not (spec.get(k) or {}).get("lock_exempt")}
     P = {k: 0.0 for k in spec}
     P["eye_asym_side"] = "right" if rng.random() < 0.5 else "left"
     P["eye_tilt_side"] = "right" if rng.random() < 0.5 else "left"
@@ -390,7 +728,16 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
     P["ordinary_pca"] = [round(float(np.clip(rng.normal(), -2, 2)), 4) for _ in range(3)]
     keys = list(spec)
     if sample_all:
-        active = [k for k in keys if float(spec[k].get("p", 0) or 0) * float(p_scale) > 0]
+        # v8.4: every axis is a Bernoulli(p * p_scale) draw (v8.3c and earlier turned
+        # on EVERY axis with p>0 in every sample and only used p for flat_jawline).
+        # independent_p axes (flat_jawline) are drawn in the block below.
+        active = []
+        for k in keys:
+            if spec[k].get("independent_p"):
+                continue
+            p_k = float(spec[k].get("p", 0) or 0) * float(p_scale)
+            if p_k > 0 and rng.random() < min(p_k, 1.0):
+                active.append(k)
     else:
         n_lo, n_hi = int(min_active), int(max(min_active, max_active))
         n_hi = min(n_hi, len(keys))
@@ -406,10 +753,22 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
             chosen.append(avail.pop(i))
             aw = np.delete(aw, i)
         active = [keys[i] for i in chosen]
+    # Bernoulli axes (flat_jawline): force on/off by their own p in both modes.
+    for k in keys:
+        if not spec[k].get("independent_p"):
+            continue
+        p_k = float(spec[k].get("p", 0) or 0) * float(p_scale)
+        on = p_k > 0 and rng.random() < p_k
+        if on and k not in active:
+            active.append(k)
+        elif (not on) and k in active:
+            active = [x for x in active if x != k]
     for k in active:
         s = spec[k]
         mode = s.get("mode", "signed")
+        pos_frac = 1.0 - float(s["narrow_frac"]) if s.get("narrow_frac") is not None else 0.65
         if sample_all:
+            _natural_z._pos_frac = pos_frac
             z = _natural_z(rng, mode, clip=strength_clip)
         else:
             z = float(np.clip(rng.normal(), -clip, clip))
@@ -419,24 +778,58 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
                 z = -abs(z)
             elif mode == "bimodal":
                 z = abs(z) if rng.random() < 0.5 else -abs(z)
+            elif mode == "bias_pos":
+                z = abs(z) if rng.random() < pos_frac else -abs(z)
         val = z * s["sigma"] * float(sigma_scale) * severity
         # occasional heavy tail (e.g. obesity-level double chin), still realism-clipped later
-        if s.get("tail") == "heavy" and rng.random() < 0.22:
-            val *= float(rng.uniform(1.7, 2.35))
+        # face_width uses a stronger tail so the cap/p90 rises ~50% without lifting the mid much
+        if s.get("tail") == "heavy" and rng.random() < float(s.get("tail_p", 0.22)):
+            lo = float(s.get("tail_lo", 1.7))
+            hi = float(s.get("tail_hi", 2.35))
+            val *= float(rng.uniform(lo, hi))
+        # update12b: raise the face_width *cap* ~50% without lifting typical mid-range
+        # amounts much. Boost ramps from 0 at z≈0.85 to +55% at the strength clip.
+        if k == "face_width":
+            zabs = abs(float(z))
+            lo_z, hi_z = 0.85, max(float(strength_clip if sample_all else clip), 0.86)
+            tt = float(np.clip((zabs - lo_z) / (hi_z - lo_z), 0.0, 1.0))
+            tt = tt * tt * (3.0 - 2.0 * tt)
+            val *= (1.0 + 0.55 * tt)
+            # v8: upper-tail only, +WIDTH_MAX_BOOST (50%) at the top; |z| < WIDTH_BOOST_LO_Z untouched
+            hz = max(float(strength_clip if sample_all else clip), WIDTH_BOOST_LO_Z + 0.01)
+            t2 = float(np.clip((zabs - WIDTH_BOOST_LO_Z) / (hz - WIDTH_BOOST_LO_Z), 0.0, 1.0))
+            t2 = t2 * t2 * (3.0 - 2.0 * t2)
+            if val > 0:     # widening only; narrowing is bounded by an inner-compression limit and stays as in v7
+                val *= (1.0 + WIDTH_MAX_BOOST * t2)
         reversed_k = False
         # per-axis reverse (spec.reverse_frac wins; else the global flag).
         # skipped for two-sided/bimodal types and for keys locked by --force-sign.
         rf = s["reverse_frac"] if s.get("reverse_frac") is not None else reverse_frac
         rs = s["reverse_scale"] if s.get("reverse_scale") is not None else reverse_scale
         if (mode in ("pos", "neg")
+                and mode not in ("bias_pos", "bimodal", "signed")
                 and k not in force_sign
                 and rf and float(rf) > 0
                 and rng.random() < float(rf)):
             val = -val * float(rs)
             reversed_k = True
         P[k] = round(float(val), 5)
+        if k == "flat_jawline":
+            P[k] = round(float(np.clip(P[k], 0.0, float(FLAT_JAW_AMT_MAX))), 5)
+        if k == "nose_deviate":
+            P[k] = round(float(np.clip(P[k], -float(NOSE_DEVIATE_AMT_MAX), float(NOSE_DEVIATE_AMT_MAX))), 5)
+        if k == "jaw_rounding":
+            P[k] = round(float(np.clip(P[k], 0.0, float(JAW_ROUND_AMT_MAX))), 5)
         if reversed_k:
             P.setdefault("reversed", []).append(k)
+    # v8.4m3 (male only; female specs have no jaw_rounding key, so nothing below runs for them)
+    if float(P.get("jaw_rounding") or 0) > 0:
+        _resolve_jaw_rounding_conflicts(P)
+        if not float(P.get("jaw_rounding") or 0) > 0:
+            active = [x for x in active if x != "jaw_rounding"]
+    if float(P.get("flat_jawline") or 0) > 0:
+        _damp_competing_flat_jawline(P)
+        P["flat_jawline"] = round(float(np.clip(P["flat_jawline"], 0.0, float(FLAT_JAW_AMT_MAX))), 5)
     # Optional hard locks from --force-sign (e.g. nostril_width=+ never shrinks).
     for k, mode in force_sign.items():
         if k in P and mode == "pos":
@@ -445,32 +838,45 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
             P[k] = -abs(float(P[k]))
     P["active"] = active
     P["severity"] = round(float(severity), 4)
+    # v8.4m3: male forehead_height uses the "shift" profile (no rng; key absent for female)
+    fh_prof = (spec.get("forehead_height") or {}).get("profile")
+    if fh_prof:
+        P["forehead_profile"] = str(fh_prof)
     # update3 default: widen alae whenever the (possibly forced) mode is pos
     ala_mode = force_sign.get("nostril_width") or (spec.get("nostril_width") or {}).get("mode")
     P["force_ala_widen"] = bool(ala_mode == "pos")
     P["force_sign"] = {k: force_sign[k] for k in force_sign}
     P["sample_all"] = bool(sample_all)
+    P["morph_scale"] = float(morph_scale)
+    P["width_asym_prob"] = float(width_asym_prob)
     if "reversed" not in P:
         P["reversed"] = []
     # update9: sample length and width jointly so the model sees wide-only,
     # long-only, both, and wide-and-short faces. Gated on face_width.wh_couple
     # so an update8-compat spec (no flag) is unchanged.
-    if sample_all and (spec.get("face_width") or {}).get("wh_couple"):
+    # v8.4: face_width is now a Bernoulli axis. The width/length coupling modes only apply
+    # to samples where width is actually on; width-off samples keep their independently
+    # drawn vertical axes (face_aspect_mode="none").
+    if (sample_all and (spec.get("face_width") or {}).get("wh_couple")
+            and abs(float(P.get("face_width") or 0.0)) > 1e-8):
         mode = str(rng.choice(["wide_only", "long_only", "both", "wide_short"]))
         P["face_aspect_mode"] = mode
         fw_v = float(P.get("face_width") or 0.0)
         fl_v = float(P.get("face_length") or 0.0)
-        vert = ("face_length", "face_thirds", "forehead_height",
-                "lower_face_scale", "midface_length")
+        # forehead_* stay out of this damp: Sky wants large/wide-forehead
+        # enlargement to remain frequent even when the sample is width-led.
+        vert = ("face_length", "face_thirds", "lower_face_scale", "midface_length")
         if mode == "wide_only":
-            P["face_width"] = abs(fw_v)
+            # keep sign: width-led can be a narrowing as well as a widening
+            P["face_width"] = fw_v
             for k in vert:
                 if k in P:
                     P[k] = round(0.20 * float(P.get(k) or 0.0), 5)
         elif mode == "long_only":
-            P["face_width"] = round(0.15 * fw_v, 5)
+            # was 0.15: almost erased width in 25% of samples (height-only look)
+            P["face_width"] = round(0.50 * fw_v, 5)
         elif mode == "wide_short":
-            P["face_width"] = abs(fw_v)
+            P["face_width"] = fw_v  # keep sign (narrow+short is a real combination)
             P["face_length"] = -abs(fl_v)
             for k in vert:
                 if k == "face_length":
@@ -478,6 +884,62 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
                 if k in P:
                     P[k] = round(0.25 * float(P.get(k) or 0.0), 5)
         # "both": leave the independently drawn positive width and length
+    # update12: when the face is widened/narrowed, features follow part-way
+    # (not 100% — leftover mismatch is also a real look the model should see).
+    if abs(float(P.get("face_width") or 0.0)) > 1e-8:
+        from .western_pop import sample_width_follow
+        P["width_follow"] = sample_width_follow(rng)
+        # Occasional left/right width imbalance (default 18% of samples) so the model also
+        # learns to even out a lopsided cheek/jaw/outline. v8: three severity tiers.
+        ap = float(P.get("width_asym_prob", 0.18) or 0.0)
+        if ap > 0 and rng.random() < ap:
+            probs = parse_width_asym_tier_probs(width_asym_tier_probs)
+            tier = WIDTH_ASYM_TIERS[int(rng.choice(len(WIDTH_ASYM_TIERS), p=np.asarray(probs, float)))]
+            lo, hi = WIDTH_ASYM_WEAK_MUL[tier]
+            weak = float(lo) if hi <= lo + 1e-12 else float(rng.uniform(lo, hi))
+            floor = float(rng.uniform(*WIDTH_ASYM_MIN_AMT))
+            fw_v = float(P.get("face_width") or 0.0)
+            P["width_asym_floor"] = round(floor, 4)
+            P["face_width"] = round(float(np.sign(fw_v) or 1.0) * min(WIDTH_ASYM_AMT_MAX, max(abs(fw_v), floor)), 5)
+            P["width_asym_tier"] = tier
+            P["width_asym_weak_mul"] = round(weak, 4)
+            P["width_asym"] = round(1.0 - weak, 4)          # legacy-style "how unbalanced" (0 = symmetric)
+            P["width_asym_side"] = "right" if rng.random() < 0.5 else "left"   # = dominant side
+        else:
+            P["width_asym"] = 0.0
+            P["width_asym_tier"] = "none"
+            P["width_asym_weak_mul"] = 1.0
+            P["width_asym_floor"] = 0.0
+            P["width_asym_side"] = "left"
+    else:
+        P["width_follow"] = 0.0
+        P["width_asym"] = 0.0
+        P["width_asym_tier"] = "none"
+        P["width_asym_weak_mul"] = 1.0
+        P["width_asym_floor"] = 0.0
+        P["width_asym_side"] = "left"
+    # v8.1: cap |face_width| so the dataset max cannot exceed ~0.90x the isolate 1.9 preview.
+    # Asym samples may go up to WIDTH_ASYM_AMT_MAX (slightly below the 1.9 asym-strong preview).
+    fw = float(P.get("face_width") or 0.0)
+    cap = WIDTH_ASYM_AMT_MAX if (P.get("width_asym_tier") or "none") not in ("none", "", None) else WIDTH_AMT_MAX
+    if abs(fw) > cap:
+        P["face_width"] = round((1.0 if fw >= 0 else -1.0) * cap, 5)
+    # v8.4m: asymmetric two-sided caps (male). pos_mult / neg_mult scale the FINAL value on that
+    # side (after all caps), so e.g. jaw widening tops out at pos_mult x the narrowing max.
+    # Only axes that carry these keys are touched (none in DEFAULT_SPEC / female).
+    for k in active:
+        s_k = spec.get(k) or {}
+        if "pos_mult" in s_k or "neg_mult" in s_k:
+            v = float(P.get(k) or 0.0)
+            m = float(s_k.get("pos_mult", 1.0)) if v > 0 else float(s_k.get("neg_mult", 1.0))
+            P[k] = round(v * m, 5)
+    # Moderate generic proportion/angle layer (Western pop envelope, conservative scale).
+    if P.get("sample_all") and float(P.get("morph_scale", 1.0) or 0) > 0:
+        P["morph_deltas"] = sample_dataset_morph(rng, morph_scale=float(P.get("morph_scale", 1.0)))
+        if P["morph_deltas"] and "region_morph" not in (P.get("active") or []):
+            P.setdefault("active", [])
+            if isinstance(P["active"], list):
+                P["active"] = list(P["active"]) + ["region_morph"]
     return P
 
 
@@ -675,6 +1137,13 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
         _apply_chin_width(d, X, Y, g, P["chin_width"])
     if _p(P, "gonial_angle"):
         _apply_gonial_angle(d, X, Y, g, P["gonial_angle"])
+    if _p(P, "flat_jawline"):
+        _apply_flat_jawline(d, X, Y, g, P["flat_jawline"])
+    # v8.4m3 male-only axes (absent from female P -> no-op)
+    if _p(P, "jaw_rounding"):
+        _apply_jaw_rounding(d, X, Y, g, P["jaw_rounding"])
+    if _p(P, "jowl_sag"):
+        _apply_jowl_sag(d, X, Y, g, P["jowl_sag"] * fw)
 
     if _p(P, "cheek_puff"):
         _apply_cheek_puff(d, X, Y, g, P["cheek_puff"],
@@ -727,7 +1196,13 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
     if _p(P, "lower_face_scale"):
         _apply_lower_face_scale(d, X, Y, g, P["lower_face_scale"])
     if _p(P, "face_width"):
-        _apply_face_width(d, X, Y, g, P["face_width"])
+        weak = float(P.get("width_asym_weak_mul", 1.0))
+        _apply_face_width(d, X, Y, g, P["face_width"], weak_mul=weak,
+                          strong_side=P.get("width_asym_side") or "left")
+        fol = float(P.get("width_follow") or 0.0)
+        if fol:
+            # eyes/nose/mouth are centred: they follow the mean of both sides' width change
+            _apply_feature_width_follow(d, X, Y, g, P["face_width"] * fol * max(0.0, 0.5 * (1.0 + weak)))
     if _p(P, "face_length"):
         _apply_face_length(d, X, Y, g, P["face_length"])
     if _p(P, "face_thirds"):
@@ -749,8 +1224,17 @@ def build_field(g, P, size, G=None, fh_factor=0.5):
 
     # ----- forehead (band-limited stretch; +height = hairline up / taller forehead) -----
     if _p(P, "forehead_height") or _p(P, "forehead_width"):
-        _apply_forehead(d, X, Y, g, _p(P, "forehead_height") * fw,
-                        _p(P, "forehead_width"), fh_factor)
+        if P.get("forehead_profile"):
+            _apply_forehead(d, X, Y, g, _p(P, "forehead_height") * fw,
+                            _p(P, "forehead_width"), fh_factor, profile=P["forehead_profile"])
+        else:
+            _apply_forehead(d, X, Y, g, _p(P, "forehead_height") * fw,
+                            _p(P, "forehead_width"), fh_factor)
+    if _p(P, "hairline_recede"):
+        _apply_hairline_recede(d, X, Y, g, P["hairline_recede"] * fw, fh_factor)
+
+    if P.get("morph_deltas"):
+        _apply_region_morph(d, X, Y, g, P["morph_deltas"])
 
     if P.get("force_ala_widen") or (P.get("force_sign") or {}).get("nostril_width") == "pos":
         _enforce_alae_non_narrowing(d, X, Y, g, size)
@@ -1001,7 +1485,7 @@ def _apply_chin_protrusion(d, X, Y, g, amt_px):
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.08 * fw, w0=0.16)
 
 
-def _apply_forehead(d, X, Y, g, height_px, width_amt, fh_factor=0.5):
+def _apply_forehead(d, X, Y, g, height_px, width_amt, fh_factor=0.5, profile="band"):
     """Taller (+height_px) or shorter forehead, and optional forehead widening.
 
     +height_px moves the hairline UP (negative y) and stretches the brow-to-
@@ -1021,17 +1505,154 @@ def _apply_forehead(d, X, Y, g, height_px, width_amt, fh_factor=0.5):
     tt = np.clip(t, 0, 1)
     w_vert[mid] = tt[mid] ** 2 * (3 - 2 * tt[mid])
     above = t > 1.0
-    # decay over ~0.07 fw above the hairline (moves with the hairline, then stops)
-    w_vert[above] = np.exp(-0.5 * ((t[above] - 1.0) * span / max(0.07 * fw, 1.0)) ** 2)
-    w_horz = np.exp(-0.5 * ((X - cx) / (0.48 * fw)) ** 2)
+    # decay over ~0.05 fw above the hairline (moves with the hairline, then stops).
+    # Tighter than 0.07 so a stronger forehead-height axis does not smear hair/background.
+    w_vert[above] = np.exp(-0.5 * ((t[above] - 1.0) * span / max(0.05 * fw, 1.0)) ** 2)
+    # Horizontal support is almost flat across the forehead and decays only
+    # outside the face outline, so width is a smooth broad scale, not a
+    # temple-corner spike (the "devil horn" artifact of the previous kernel).
+    half = max(0.50 * fw, 1.0)
+    r = np.abs(X - cx) / half
+    w_horz = np.ones_like(r, dtype=np.float64)
+    outer = r > 0.90
+    w_horz[outer] = np.exp(-0.5 * ((r[outer] - 0.90) / 0.28) ** 2)
     w = w_vert * w_horz
-    if height_px:
+    if height_px and profile == "shift":
+        # v8.4m3 (male): above the hairline the displacement stays at full height for
+        # FOREHEAD_SHIFT_PLATEAU fw and only then decays, so the hair mass slides up (and out of
+        # the crop at the top) instead of being squeezed into a 0.05 fw band. The forehead skin
+        # band (brow -> hairline) is the only stretched region; Jacobian stays >= 1 there.
+        w_sh = np.zeros_like(t)
+        w_sh[mid] = w_vert[mid]
+        tp = (t[above] - 1.0) * span - FOREHEAD_SHIFT_PLATEAU * fw
+        w_sh[above] = np.where(tp <= 0.0, 1.0,
+                               np.exp(-0.5 * (np.maximum(tp, 0.0) / max(FOREHEAD_SHIFT_DECAY * fw, 1.0)) ** 2))
+        d[..., 1] += (w_sh * w_horz) * (-height_px)
+    elif height_px:
         # +height = hairline up = negative y
         d[..., 1] += w * (-height_px)
     if width_amt:
-        # widen more toward the temples, still inside the forehead band
-        lat = np.clip((np.abs(X - cx) / (0.42 * fw) - 0.15) / 0.7, 0, 1)
-        d[..., 0] += w * np.sign(X - cx) * width_amt * fw * lat
+        # Horizontal scale in the brow-to-hairline band: dx ∝ (X - cx).
+        # No extra lateral gain at the corners, and no landmark corner push.
+        # Gain 1.8 keeps a visible but fold-safe broad widening.
+        gain = 1.8
+        d[..., 0] += w * (X - cx) * width_amt * gain
+
+
+FOREHEAD_SHIFT_PLATEAU = 0.22   # fw above the (extrapolated) hairline that moves rigidly with it
+FOREHEAD_SHIFT_DECAY = 0.30     # fw gaussian decay after the plateau (usually outside the 512 crop)
+
+
+def _apply_hairline_recede(d, X, Y, g, amt_px, fh_factor=0.5):
+    """v8.4m3 (male): M-shaped temple recession.
+
+    The hairline corners above the lateral forehead (between oval points 54/103 and 284/332)
+    move UP by amt_px; the central hairline stays, so the hairline reads as an M. Same
+    vertical profile as the forehead "shift" mode: 0 at the brow tails, smoothstep to 1 at the
+    (extrapolated) hairline, rigid for FOREHEAD_SHIFT_PLATEAU fw above it, then decay. The hair
+    above the temples slides up (pure shear against the central hair), nothing is squeezed.
+    Skin texture is stretched; hair density / visible scalp cannot be created by a warp.
+    """
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    H = forehead_points(L, fh_factor)
+    order = np.argsort(H[:, 0])
+    hx, hy = H[order, 0], H[order, 1]
+    for a, b, tail in ((54, 103, IDX["R_BROW_TAIL"]), (284, 332, IDX["L_BROW_TAIL"])):
+        xt = 0.5 * (L[a, 0] + L[b, 0])
+        hair_y = float(np.interp(xt, hx, hy))
+        brow_y = float(0.5 * (L[tail, 1] + 0.5 * (L[GROUPS["right_brow"], 1].mean()
+                                                  + L[GROUPS["left_brow"], 1].mean())))
+        span = max(brow_y - hair_y, 0.08 * fw)
+        t = (brow_y - Y) / span
+        w_v = np.zeros_like(t)
+        m = (t >= 0) & (t <= 1.0)
+        tt = np.clip(t, 0, 1)
+        w_v[m] = tt[m] ** 2 * (3 - 2 * tt[m])
+        ab = t > 1.0
+        tp = (t[ab] - 1.0) * span - FOREHEAD_SHIFT_PLATEAU * fw
+        w_v[ab] = np.where(tp <= 0.0, 1.0,
+                           np.exp(-0.5 * (np.maximum(tp, 0.0) / max(FOREHEAD_SHIFT_DECAY * fw, 1.0)) ** 2))
+        w_h = np.exp(-0.5 * ((X - xt) / max(0.09 * fw, 1.0)) ** 2)
+        d[..., 1] += (w_v * w_h) * (-amt_px)
+
+
+def _jaw_round_targets(g):
+    """Per-point targets on a U-shaped elliptic arc (v8.4m3 jaw_rounding).
+
+    Ellipse centre (x between 132/361, y at their mean), half-width = |x_132 - xc| (per side),
+    half-height = chin tip below that line. Each jaw point below the centre line is projected
+    radially onto the arc. Square/hexagon corners (outside) move in, flat or V segments
+    (inside) move out; 132/361 and the chin tip stay on the arc. Returns (ids, targets).
+    """
+    L, fw = g["L"], max(float(g["fw"]), 1e-6)
+    xc = 0.5 * (L[132, 0] + L[361, 0])
+    y0 = 0.5 * (L[132, 1] + L[361, 1])
+    b = max(float(L[IDX["CHIN"], 1] - y0), 0.20 * fw)
+    a_r = max(abs(float(L[132, 0] - xc)), 0.20 * fw)
+    a_l = max(abs(float(L[361, 0] - xc)), 0.20 * fw)
+    ids, tg = [], []
+    for i in (58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288):
+        p = L[i]
+        if p[1] <= y0 + 1e-6:
+            continue
+        a = a_r if p[0] < xc else a_l
+        q = np.array([(p[0] - xc) / a, (p[1] - y0) / b])
+        r = float(np.linalg.norm(q))
+        if r < 1e-6:
+            continue
+        ids.append(i)
+        tg.append([xc + (p[0] - xc) / r, y0 + (p[1] - y0) / r])
+    return ids, np.array(tg, np.float64).reshape(-1, 2)
+
+
+def _apply_jaw_rounding(d, X, Y, g, amt):
+    """v8.4m3 (male): round, angle-less jaw. amt in [0, 1] = blend toward the arc.
+
+    Distinct from flat_jawline (straight / boxy, chin retracted) and gonial_angle (moves only
+    the gonion). Mouth, nose, ears and 93/132/323/361 are anchored.
+    """
+    L, fw = g["L"], g["fw"]
+    amt = float(np.clip(amt, 0.0, JAW_ROUND_AMT_MAX))
+    ids, tg = _jaw_round_targets(g)
+    pts, vecs = [], []
+    for i, t in zip(ids, tg):
+        pts.append(L[i]); vecs.append(amt * (t - L[i]))
+    for i in (list(GROUPS["upper_lip"]) + list(GROUPS["lower_lip"])
+              + [IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["SUBNASALE"], IDX["NOSE_TIP"],
+                 IDX["R_EAR"], IDX["L_EAR"], 93, 323, 132, 361]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.08 * fw, w0=0.16)
+
+
+def _apply_jowl_sag(d, X, Y, g, amt_px):
+    """v8.4m3 (male): jowls / soft jaw-neck border.
+
+    The lateral jaw body (beside and below the mouth corners) and the tissue just under it
+    drop and flare a little; the chin tip and the gonion barely move. Compared with
+    double_chin (centred under the chin), this blurs the jaw line at the sides.
+    Shading (the jowl fold / lost jaw shadow) cannot be added by a warp.
+    """
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    pts, vecs = [], []
+    prof = ((172, 397, 0.20, 0.45), (136, 365, 0.35, 0.85), (150, 379, 0.40, 1.00),
+            (149, 378, 0.30, 0.90), (176, 400, 0.15, 0.55), (148, 377, 0.05, 0.25),
+            (58, 288, 0.08, 0.18))
+    for ir, il, wo, wd in prof:
+        for i in (ir, il):
+            out = np.sign(L[i, 0] - cx) or 1.0
+            pts.append(L[i]); vecs.append([out * amt_px * wo, amt_px * wd])
+            if wd >= 0.85:   # soft tissue just under the jaw body follows (jaw/neck border blurs)
+                pts.append(L[i] + np.array([0.0, 0.05 * fw]))
+                vecs.append([out * amt_px * 0.8 * wo, amt_px * 0.75 * wd])
+    pts.append(L[IDX["CHIN"]]); vecs.append([0.0, 0.10 * amt_px])
+    for side, mc in ((-1.0, IDX["MOUTH_R"]), (1.0, IDX["MOUTH_L"])):
+        pts.append(L[mc] + np.array([side * 0.09 * fw, 0.05 * fw]))
+        vecs.append([side * 0.10 * amt_px, 0.35 * amt_px])
+    for i in (list(GROUPS["upper_lip"]) + list(GROUPS["lower_lip"])
+              + [IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["SUBNASALE"], IDX["NOSE_TIP"],
+                 IDX["R_EAR"], IDX["L_EAR"], 132, 361, 93, 323]):
+        pts.append(L[i]); vecs.append([0.0, 0.0])
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.09 * fw, w0=0.16)
 
 
 def _apply_face_thirds(d, X, Y, g, amt_px, long_third, short_third):
@@ -1410,6 +2031,257 @@ def _apply_gonial_angle(d, X, Y, g, amt):
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.18)
 
 
+def _resolve_jaw_rounding_conflicts(P):
+    """v8.4m3: jaw_rounding vs the boxy / squarer male axes (male only).
+
+    - flat_jawline wins (Sky wants it ON): a boxy + round sum is meaningless, so jaw_rounding is
+      dropped for that sample. MALE p 0.35 x (1 - 0.15) ~= 0.30 effective.
+    - gonial_angle > 0 (squarer) with jaw_rounding: the sign flips to the soft/obtuse side
+      (same magnitude, no reduction), so the two do not cancel.
+    """
+    if float(P.get("flat_jawline") or 0) > 0:
+        P["jaw_rounding"] = 0.0
+        P["jaw_rounding_dropped"] = "flat_jawline"
+        return
+    if float(P.get("gonial_angle") or 0) > 0:
+        P["gonial_angle"] = round(-float(P["gonial_angle"]), 5)
+        P["gonial_flipped_by_rounding"] = True
+
+
+def _damp_competing_flat_jawline(P):
+    """When flat_jawline is on, shrink stacked / opposing lower-face axes.
+
+    Stacking it with a wide jaw_width or gonial_angle would over-represent
+    boxy jaws and bias the model toward V-line slimming everyone. Opposing
+    chin-down axes would cancel the retracted / flattened chin.
+    """
+    damp = {}
+    if float(P.get("jaw_width") or 0) > 0:
+        P["jaw_width"] = round(float(P["jaw_width"]) * 0.45, 5)
+        damp["jaw_width"] = 0.45
+    if float(P.get("gonial_angle") or 0) != 0:
+        P["gonial_angle"] = round(float(P["gonial_angle"]) * 0.35, 5)
+        damp["gonial_angle"] = 0.35
+    if float(P.get("chin_width") or 0) > 0:
+        P["chin_width"] = round(float(P["chin_width"]) * 0.40, 5)
+        damp["chin_width"] = 0.40
+    for k in ("chin_length", "chin_tip_length", "chin_protrusion"):
+        if float(P.get(k) or 0) > 0:
+            P[k] = round(float(P[k]) * 0.35, 5)
+            damp[k] = 0.35
+    if damp:
+        P["flat_jawline_damp"] = damp
+
+
+def _jawline_pointedness(g):
+    """How pointed the GT jaw V is (chin sagitta below the gonion-gonion line / fw).
+
+    Already-boxy jaws get a lower factor so we do not keep widening them and
+    teach the model to V-line every wide jaw. A typical pointed celebrity chin
+    scores ~1.0; a nearly straight jawline scores ~0.2.
+    """
+    L, fw = g["L"], max(float(g["fw"]), 1e-6)
+    chin = L[IDX["CHIN"]]
+    gL, gR = L[288], L[58]
+    v = gR - gL
+    n = np.array([-v[1], v[0]], dtype=np.float64)
+    n = n / (np.linalg.norm(n) + 1e-8)
+    if n[1] < 0:
+        n = -n
+    mid = 0.5 * (gL + gR)
+    sag = float(np.dot(chin - mid, n)) / fw
+    t = (sag - 0.055) / 0.085
+    return float(np.clip(t, 0.20, 1.0)), sag
+
+
+def _apply_flat_jawline(d, X, Y, g, amt):
+    """Flatten a pointed V-jaw into a straighter, boxier jawline.
+
+    On a beautiful GT: retract / blunt the chin tip (up, less pointed),
+    flatten the chin bottom into a wider shelf, and push the gonial / side-jaw
+    region out and slightly down so the chin-to-jaw contour is closer to a
+    straight line. Inverse the model learns: sculpt the chin and narrow the
+    side jaw. `amt` is a face-width fraction (same units as gonial_angle).
+    Mouth, nose, eyes and ears are anchored so the neck and midface do not tear.
+    """
+    L, fw, cx = g["L"], g["fw"], g["cx"]
+    vf, sag = _jawline_pointedness(g)
+    amt = amt * vf
+    # (index, out_weight, down_weight) — down is +y. Chin tip is UP (negative down).
+    # Pairs are listed as right/left. Weights rise smoothly from chin to gonion
+    # so adjacent points do not fold.
+    pairs = [
+        # chin tip / pad: retract up, slightly blunt (small outward on the pad)
+        (IDX["CHIN"], 0.00, -0.55),
+        (152, 0.00, -0.55),
+        (175, 0.12, -0.28),
+        (199, 0.08, -0.20),
+        # chin sides: stay almost level with the raised tip, go out (flatten the V)
+        (148, 0.40, -0.08),
+        (377, 0.40, -0.08),
+        (176, 0.52, 0.08),
+        (400, 0.52, 0.08),
+        # jaw body -> gonion: out + down (straightens the contour)
+        (149, 0.62, 0.22),
+        (378, 0.62, 0.22),
+        (150, 0.74, 0.38),
+        (379, 0.74, 0.38),
+        (136, 0.88, 0.52),
+        (365, 0.88, 0.52),
+        (172, 0.98, 0.70),
+        (397, 0.98, 0.70),
+        (58,  1.00, 0.82),   # gonion
+        (288, 1.00, 0.82),
+        (132, 0.48, 0.38),   # just above gonion
+        (361, 0.48, 0.38),
+        (93,  0.14, 0.10),   # near ear, mild
+        (323, 0.14, 0.10),
+    ]
+    pts, vecs = [], []
+    seen = set()
+    for i, wo, wd in pairs:
+        if i in seen:
+            continue
+        seen.add(i)
+        out = np.sign(L[i, 0] - cx) or 1.0
+        pts.append(L[i])
+        vecs.append([out * amt * fw * wo, amt * fw * wd])
+    # anchors: mouth, nose, eyes, ears, glabella (neck decays via kernel+w0)
+    for i in (list(GROUPS["upper_lip"]) + list(GROUPS["lower_lip"])
+              + [IDX["MOUTH_R"], IDX["MOUTH_L"], IDX["LIP_LOW"],
+                 IDX["SUBNASALE"], IDX["NOSE_TIP"],
+                 IDX["R_EAR"], IDX["L_EAR"],
+                 IDX["R_EYE_IN"], IDX["L_EYE_IN"], IDX["GLABELLA"],
+                 234, 454]):
+        if i not in seen:
+            pts.append(L[i]); vecs.append([0.0, 0.0]); seen.add(i)
+    _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.16)
+
+
+def apply_flatjaw_overrides(spec, prob=None, strength=None):
+    """Apply --flatjaw-prob / --flatjaw-strength to a (copied) spec."""
+    out = {k: dict(v) for k, v in spec.items()}
+    if "flat_jawline" not in out:
+        out["flat_jawline"] = dict(p=0.28, sigma=0.080, mode="pos", independent_p=True)
+    if prob is not None and not out["flat_jawline"].get("gender_locked"):
+        out["flat_jawline"]["p"] = float(prob)
+    if strength is not None:
+        out["flat_jawline"]["sigma"] = float(out["flat_jawline"].get("sigma", 0.032)) * float(strength)
+    return out
+
+
+def _apply_feature_width_follow(d, X, Y, g, amt):
+    """Move eye / nose / mouth widths part-way with a face-width change.
+
+    `amt` is a face-width fraction (already multiplied by width_follow, typically
+    0.45–0.75 of face_width). Eyes, inter-eye distance, alae and mouth scale in
+    the same direction as the face, so a wide face does not keep tiny features.
+    Independent feature axes (eye_width, nostril_width, mouth_width, …) still
+    stack on top and teach residual mismatch.
+    """
+    if not amt:
+        return
+    fw, L, cx = g["fw"], g["L"], g["cx"]
+    for side in ("right", "left"):
+        c, ew = g["eye_c"][side], g["eye_w"][side]
+        out = -1.0 if side == "right" else 1.0
+        # inter-eye distance follows (half on each eye)
+        _translate(d, X, Y, c, (out * amt * fw / 2, 0.0), 0.8 * ew, 0.7 * ew)
+        # eye width follows as a relative scale
+        _scale_about(d, X, Y, c, amt, 0.0, 0.70 * ew, 0.55 * ew)
+    nw = g["nose_w"]
+    _scale_about(d, X, Y, g["nose_c"], amt, 0.10 * amt, 0.70 * nw, 0.45 * nw)
+    if "nose_tip" in g:
+        _scale_about(d, X, Y, g["nose_tip"], 0.7 * amt, 0.10 * amt, 0.38 * nw, 0.32 * nw)
+    mw = g["mouth_w"]
+    _scale_about(d, X, Y, g["mouth_c"], amt, 0.0, 1.0 * mw, 0.5 * mw)
+
+
+def _apply_region_morph(d, X, Y, g, deltas):
+    """Moderate independent proportion/angle tweaks (Western pop envelope).
+
+    Each delta is a relative change of that trait (or degrees for angles).
+    Reuses the same smooth kernels as the named axes so the field stays fold-free.
+    """
+    if not deltas:
+        return
+    fw = g["fw"]
+
+    def rel(key):
+        return float(deltas.get(key) or 0.0)
+
+    if rel("face_w"):
+        _apply_face_width(d, X, Y, g, rel("face_w"))
+        # light feature follow at mid follow 0.6 so morph width also looks natural
+        _apply_feature_width_follow(d, X, Y, g, rel("face_w") * 0.60)
+    if rel("face_h"):
+        _apply_face_length(d, X, Y, g, rel("face_h"))
+    if rel("forehead_h") or rel("forehead_w"):
+        _apply_forehead(d, X, Y, g, rel("forehead_h") * fw, rel("forehead_w"))
+    if rel("midface"):
+        _apply_midface(d, X, Y, g, rel("midface") * fw)
+    if rel("philtrum"):
+        _apply_philtrum(d, X, Y, g, rel("philtrum") * fw)
+    if rel("chin_len"):
+        _apply_chin_lengthen(d, X, Y, g, rel("chin_len") * fw)
+    if rel("jaw_w"):
+        # jaw_width in _apply_lower_face is a fw fraction
+        _apply_lower_face(d, X, Y, g, jaw=rel("jaw_w"), chin=0.0, cheek=0.0, asym=0.0, asym_side="left")
+    dist = abs(g["eye_c"]["left"][0] - g["eye_c"]["right"][0])
+    if rel("eye_dist") or rel("eye_w"):
+        for side in ("right", "left"):
+            c, ew = g["eye_c"][side], g["eye_w"][side]
+            out = -1.0 if side == "right" else 1.0
+            if rel("eye_dist"):
+                _translate(d, X, Y, c, (out * rel("eye_dist") * dist / 2, 0.0), 0.8 * ew, 0.7 * ew)
+            if rel("eye_w"):
+                _scale_about(d, X, Y, c, rel("eye_w"), 0.0, 0.70 * ew, 0.55 * ew)
+    if rel("temple_gap"):
+        # push zygoma / outer cheek out (or in) to change ex-to-outline gap, eyes stay
+        L, cx = g["L"], g["cx"]
+        pts, vecs = [], []
+        for i, w in ((50, 0.85), (280, 0.85), (123, 0.55), (352, 0.55),
+                     (116, 0.40), (345, 0.40), (234, 0.20), (454, 0.20)):
+            out = np.sign(L[i, 0] - cx) or 1.0
+            pts.append(L[i]); vecs.append([out * rel("temple_gap") * fw * w, 0.0])
+        for i in (list(g.get("eye_c", {}).values()) if False else
+                  [IDX["R_EYE_OUT"], IDX["L_EYE_OUT"], IDX["R_EYE_IN"], IDX["L_EYE_IN"]]):
+            pts.append(L[i]); vecs.append([0.0, 0.0])
+        if pts:
+            _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.10 * fw, w0=0.18)
+    if rel("nose_w"):
+        nw = g["nose_w"]
+        _scale_about(d, X, Y, g["nose_c"], rel("nose_w"), 0.10 * rel("nose_w"), 0.70 * nw, 0.45 * nw)
+    if rel("nose_len"):
+        _translate(d, X, Y, g["nose_c"], (0.0, rel("nose_len") * fw), 0.55 * g["nose_w"], 0.60 * g["nose_w"])
+    if rel("mouth_w"):
+        mw = g["mouth_w"]
+        _scale_about(d, X, Y, g["mouth_c"], rel("mouth_w"), 0.0, 1.0 * mw, 0.5 * mw)
+    if rel("eye_tilt"):
+        # degrees → approx fw fraction: 2.5° on a 30 mm fissure is small; 1° ≈ 0.004 fw
+        drop = rel("eye_tilt") * 0.004 * fw
+        for side in ("right", "left"):
+            _apply_eye_tilt(d, X, Y, g, side, drop)
+    if rel("gonial"):
+        # 6.5° pop SD; 1° ≈ 0.003 fw of gonial move (rough)
+        _apply_gonial_angle(d, X, Y, g, rel("gonial") * 0.003)
+
+
+def apply_wh_overrides(spec, forehead_scale=None, width_scale=None):
+    """Optional CLI multipliers on forehead / moderate width named axes."""
+    out = {k: dict(v) for k, v in spec.items()}
+    if forehead_scale is not None:
+        for k in ("forehead_height", "forehead_width"):
+            if k in out:
+                out[k]["sigma"] = float(out[k].get("sigma", 0.05)) * float(forehead_scale)
+    if width_scale is not None:
+        for k in ("face_width", "cheek_width", "cheekbone_protrusion"):
+            if k in out:
+                out[k]["sigma"] = float(out[k].get("sigma", 0.03)) * float(width_scale)
+    return out
+
+
+
 def _apply_cheekbone_pointed(d, X, Y, g, amt, asym=0.0, asym_side="left"):
     """Angular / pointy zygoma: tight kernel at the apex, slightly up and out."""
     L, fw, cx = g["L"], g["fw"], g["cx"]
@@ -1457,14 +2329,27 @@ def _apply_cheekbone_protrusion(d, X, Y, g, amt, asym=0.0, asym_side="left"):
     _kernel_reg(d, X, Y, np.array(pts), np.array(vecs), 0.11 * fw, w0=0.16)
 
 
-def _apply_face_width(d, X, Y, g, amt):
+def _apply_face_width(d, X, Y, g, amt, weak_mul=1.0, strong_side="left"):
     """Widen (or narrow) the face about the midline — cheeks, zygoma, AND jaw.
 
     Ears follow a little so the outline reads wider, not just a heavier jaw.
     Eyes and the nasal midline stay put so identity holds.
+
+    v8 asymmetry: `strong_side` ("left"/"right") gets the full `amt`; the other side gets
+    `weak_mul * amt` (1 = symmetric, 0 = only one side moves, <0 = other side moves the
+    opposite way). Midline is anchored; the kernel blends across, so there is no crease.
+    Works in the frontalized frame under --pose3d.
     """
     L, fw, cx = g["L"], g["fw"], g["cx"]
     pts, vecs = [], []
+    # MediaPipe: subject's right is smaller x in a frontal crop (camera view).
+    # "right" = subject's right cheek (x < cx).
+    def _side_mul(x):
+        if weak_mul == 1.0:
+            return 1.0
+        is_right = (x < cx)
+        strong = (strong_side == "right" and is_right) or (strong_side == "left" and not is_right)
+        return 1.0 if strong else float(weak_mul)
     # (index, weight) — zygoma / mid-cheek are first-class, jaw is included, ears mild
     pairs = [
         # zygoma apex and body
@@ -1490,14 +2375,14 @@ def _apply_face_width(d, X, Y, g, amt):
         seen.add(i)
         out = np.sign(L[i, 0] - cx) or 1.0
         pts.append(L[i])
-        vecs.append([out * amt * fw * w, 0.0])
+        vecs.append([out * amt * fw * w * _side_mul(L[i, 0]), 0.0])
     # also pull generic cheek group points not already listed
     for i in list(GROUPS.get("right_cheek", ())) + list(GROUPS.get("left_cheek", ())):
         if i in seen:
             continue
         seen.add(i)
         out = np.sign(L[i, 0] - cx) or 1.0
-        pts.append(L[i]); vecs.append([out * amt * fw * 0.55, 0.0])
+        pts.append(L[i]); vecs.append([out * amt * fw * 0.55 * _side_mul(L[i, 0]), 0.0])
     for i in (GROUPS["right_eye"] + GROUPS["left_eye"] + GROUPS["right_iris"] + GROUPS["left_iris"]
               + [IDX["NOSE_TIP"], IDX["SUBNASALE"], IDX["GLABELLA"],
                  IDX["R_EYE_IN"], IDX["L_EYE_IN"], 1, 4, 5]):
@@ -2007,7 +2892,11 @@ _REAL_PRIOR_CACHE = {}
 # would otherwise cap the whole field. Floor keeps 2.75σ in a plausible millimetre
 # range, and double_chin is allowed a higher z so a heavy/obesity-level tail can show.
 MIN_CLIP_STD = 0.012
-FEATURE_SIGMA_BONUS = {"double_chin": 1.75, "face_w": 0.35, "face_len": 0.25, "forehead": 0.25}
+FEATURE_SIGMA_BONUS = {
+    "double_chin": 1.75, "face_w": 0.45, "face_len": 0.25,
+    "forehead": 0.70, "forehead_w": 0.70,   # update12: allow a clearly larger/wider forehead
+    "cheek_w": 0.45, "zygoma_prom": 0.45,   # mild looseness so width is not clipped out
+}
 # Used when the loaded prior has no entry (new update9 cues, or a slim prior).
 DEFAULT_FEAT_STATS = {
     "face_w": (0.78, 0.040),
@@ -2263,6 +3152,7 @@ WIDTH_KEYS = frozenset({
 # tight midface cap does not kill the hairline or H:W axes.
 RATIO_KEYS = frozenset({
     "forehead_height", "forehead_width", "face_length", "face_thirds",
+    "hairline_recede",   # v8.4m3 male-only (never active for female)
 })
 LENGTH_FEATS = frozenset({
     "nose_len", "philtrum", "chin_len", "chin_tip", "chin_jut",
@@ -2289,12 +3179,19 @@ def _params_for_keys(P, keys):
         "active", "reversed", "force_sign", "sample_all", "gender", "ordinary_pca",
         "lf_warp_seed", "severity", "force_ala_widen", "bilat_asym", "cheek_puff_asym",
         "field_scale", "face_aspect_mode", "thirds_long", "thirds_short",
+        "width_follow", "morph_scale", "flat_jawline_damp",
+        "width_asym", "width_asym_prob", "width_asym_weak_mul", "width_asym_floor",
+        "width_asym_tier",
     }
     for k, v in list(Q.items()):
         if k in skip or k.endswith("_side") or k.endswith("_seed"):
             continue
         if isinstance(v, (int, float, np.integer, np.floating)) and k not in keep:
             Q[k] = 0.0
+    # morph_deltas is a dict: it would otherwise be copied into every group
+    # and applied five times. Only the core group may keep it.
+    if "region_morph" not in keep:
+        Q.pop("morph_deltas", None)
     return Q
 
 
@@ -2308,6 +3205,8 @@ def build_and_clip_grouped(g, P, lm, size, G, fh_factor, n_sigma, prior=None):
     active = list(P.get("active") or [k for k, v in P.items()
                                       if isinstance(v, (int, float, np.floating)) and v])
     core_keys = [k for k in active if k not in other]
+    if P.get("morph_deltas") and "region_morph" not in core_keys:
+        core_keys = list(core_keys) + ["region_morph"]
     length_keys = [k for k in active if k in LENGTH_KEYS]
     emph_keys = [k for k in active if k in EMPH_KEYS]
     width_keys = [k for k in active if k in WIDTH_KEYS]
@@ -2365,6 +3264,35 @@ def build_and_clip_grouped(g, P, lm, size, G, fh_factor, n_sigma, prior=None):
     return d.astype(np.float32), rscale, info
 
 
+
+
+def scale_field_to_jac(d, size, min_jac=0.5, min_scale=0.08, max_iter=14):
+    """Largest uniform scale of `d` whose min Jacobian stays above `min_jac`.
+
+    Binary search, then a short shrink if even `min_scale` still folds.
+    Returns (scaled_field, scale, min_jacobian).
+    """
+    d = np.asarray(d, np.float32)
+    j = float(jacobian_det(d, size).min())
+    if j > float(min_jac):
+        return d, 1.0, j
+    lo, hi = float(min_scale), 1.0
+    best = (d * lo).astype(np.float32)
+    best_s, best_j = lo, float(jacobian_det(best, size).min())
+    for _ in range(int(max_iter)):
+        mid = 0.5 * (lo + hi)
+        jm = float(jacobian_det(d * mid, size).min())
+        if jm > float(min_jac):
+            best, best_s, best_j = (d * mid).astype(np.float32), mid, jm
+            lo = mid
+        else:
+            hi = mid
+    s, jm = best_s, best_j
+    while jm <= float(min_jac) and s > 0.02:
+        s *= 0.7
+        jm = float(jacobian_det(d * s, size).min())
+        best, best_s, best_j = (d * s).astype(np.float32), s, jm
+    return best, float(best_s), float(best_j)
 
 
 def apply_pull_map(img_ws, u, size, ss, interp=cv2.INTER_LANCZOS4):

@@ -1,4 +1,5 @@
 """Per-GT-image processing: detect -> align -> K distorted variants (+ identity pairs) -> files."""
+import hashlib
 import json
 import os
 
@@ -25,6 +26,21 @@ def _imwrite(path, img, fmt):
         cv2.imwrite(path, img, [cv2.IMWRITE_JPEG_QUALITY, 95])
     else:
         cv2.imwrite(path, img, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+
+def stable_seed(gt_id):
+    """64-bit seed from the GT id (NOT from its position in the file list), so adding/removing/
+    reordering images or using --limit / --resume / a gender filter never changes another
+    image's samples. Requires gt_id to be unique and stable (it is the file stem)."""
+    return int.from_bytes(hashlib.sha256(str(gt_id).encode("utf-8")).digest()[:8], "big")
+
+
+def realized_width(dfield, lm_y, size):
+    """Outward zygoma push actually present in the final field, per subject side, as a fraction of
+    face width (after realism clip / tier scale / Jacobian shrink). Logged for QA of the tiers."""
+    fw = abs(lm_y[D.IDX["L_EAR"], 0] - lm_y[D.IDX["R_EAR"], 0])
+    dr = D.sample_field(dfield, lm_y[[50, 280]], size)
+    return round(float(-dr[0, 0] / fw), 4), round(float(dr[1, 0] / fw), 4)   # (right, left)
 
 
 def _r2(a):
@@ -91,6 +107,14 @@ def load_and_align(path, cfg, mesh=None):
     return dict(crop_ws=crop_ws, crop=crop, lm_y=faces2[0], M=M, yaw=yr, pad=pad, scale=s)
 
 
+def pull_back(d_c, al, dn, cfg, mode="foreshorten"):
+    """Canonical field -> image field. mode 'v84' = update10 behaviour (visibility damping only);
+    'foreshorten' = v8.4y: additionally scale the horizontal component on the far side."""
+    size = cfg["size"]
+    return P3.pullback_field(d_c, al["frame"], dn, size, damp=not cfg.get("no_far_damp"),
+                             far_mode=mode, pts3=al["pts3_y"])
+
+
 def build_field_3d(al, P, cfg):
     """update10: canonicalise (undo yaw), build the update9 grouped-clipped field on the
     frontal canonical landmarks, then pull it back through the z-buffered depth map with
@@ -103,7 +127,7 @@ def build_field_3d(al, P, cfg):
         gc, P, Lc, size, G, cfg["fh_factor"], float(cfg.get("realism_clip", 1.5) or 0),
         prior=cfg.get("clip_prior"))
     dn = P3.depth_and_normals(al["pts3_y"], fr, size, G, Lc)
-    d_img = P3.pullback_field(d_c, fr, dn, size, damp=not cfg.get("no_far_damp"))
+    d_img = pull_back(d_c, al, dn, cfg, cfg.get("far_side_mode", "foreshorten"))
     return d_img, rscale, rinfo, dict(canon_mean_disp=float(np.linalg.norm(d_c, axis=-1).mean()))
 
 
@@ -120,7 +144,7 @@ def process_one(job):
     gi, path, gt_id, ident = job[:4]
     gender = job[4] if len(job) > 4 else ""
     cfg = _CFG
-    rng = np.random.default_rng([cfg["seed"], gi])
+    rng = np.random.default_rng([int(cfg["seed"]), stable_seed(gt_id)])
     al = load_and_align(path, cfg)
     if isinstance(al, str):
         return [], (path, al)
@@ -140,10 +164,12 @@ def process_one(job):
     _imwrite(os.path.join(out, ypath), y_img, fmt)
 
     rows = []
+    skip = None
     base_meta = dict(gt_id=gt_id, identity_id=ident, src_path=path, size=size, supersample=ss,
                      interp=cfg["interp"], align_matrix=_r2(al["M"]), yaw_ratio=round(al["yaw"], 4),
                      pad_fraction=round(al["pad"], 4), gt_resampled=bool(cfg["gt_resample"]),
                      gt_jitter_px=cfg["gt_jitter_px"] if cfg["gt_resample"] else 0.0,
+                     dataset_version=D.DATASET_VERSION,
                      landmarks_y=_r2(lm_y), seed=cfg["seed"], gt_index=gi, y_path=ypath,
                      gender=gender or "",
                      pose3d=bool(cfg.get("pose3d")),
@@ -174,7 +200,10 @@ def process_one(job):
                 reverse_scale=float(cfg.get("reverse_scale") or 0.5),
                 force_sign=force_sign,
                 sample_all=bool(cfg.get("sample_all")),
-                sigma_scale=float(cfg.get("sigma_scale") or 1.0))
+                sigma_scale=float(cfg.get("sigma_scale") or 1.0),
+                morph_scale=float(cfg.get("morph_scale", 1.0)),
+                width_asym_prob=float(cfg.get("width_asym_prob", 0.18)),
+                width_asym_tier_probs=cfg.get("width_asym_tier_probs"))
             fscale, dfield, u, resid, jmin = 1.0, None, None, 0.0, 0.0
             n_sigma = float(cfg.get("realism_clip", 1.5) or 0)
             if cfg.get("pose3d"):
@@ -185,28 +214,46 @@ def process_one(job):
                     prior=cfg.get("clip_prior"))
             # update8: scale the already-clipped update7 field by a per-sample
             # global tier. strong ≈ 1.0 leaves the field unchanged.
+            tier_redrawn = False
             if cfg.get("use_tiers"):
                 tname, tscale = D.sample_severity_tier(
                     rng, cfg.get("tier_probs"), cfg.get("tier_scales"))
+                # v8: an asymmetric-width sample in the "almost" tier would be ~12-28% of the
+                # asymmetry (invisible). Redraw its tier among the visible ones (slight/strong).
+                if P.get("width_asym_tier", "none") != "none" and tname == "almost":
+                    tier_redrawn = True
+                    pr = list(D.parse_tier_probs(cfg.get("tier_probs")))
+                    pr[0] = 0.0
+                    if sum(pr) <= 0:
+                        pr = [0.0, 0.5, 0.5]
+                    tname, tscale = D.sample_severity_tier(rng, pr, cfg.get("tier_scales"))
                 d_full = (d_full * tscale).astype(np.float32)
             else:
                 tname, tscale = None, 1.0
             P["severity_tier"] = tname
             P["tier_scale"] = round(float(tscale), 4)
-            for attempt in range(6):          # shrink field until fold-over free
-                d0 = d_full * fscale
-                jdet = D.jacobian_det(d0, size)
-                if jdet.min() > cfg["min_jac"]:
-                    dfield, jmin = d0, float(jdet.min())
-                    break
-                fscale *= 0.8
-            if dfield is None:
-                return rows, (path, "jacobian_failed")
+            P["tier_redrawn_for_asym"] = tier_redrawn
+            # v8.1: same Jacobian clamp as v7 (no protected_zone / BG_MIN_JAC). That clamp is
+            # global, so loosening it would also let nose/eyes/forehead through less damped.
+            dfield, fscale, jmin = D.scale_field_to_jac(
+                d_full, size, min_jac=float(cfg["min_jac"]))
+            if jmin <= float(cfg["min_jac"]):
+                skip = (path, "jacobian_failed")
+                continue          # drop only this variant, keep the other K-1
+            Jm = D.jacobian_det(dfield, size)
+            face = D.face_mask(lm_y, size, G) > 0.5
+            jmin_face = float(Jm[face].min()) if face.any() else float(jmin)
             u, resid = D.invert_flow(dfield, size)
             x_img = D.apply_pull_map(crop_ws, u, size, ss, interp)
             lm_x = lm_y + D.sample_field(dfield, lm_y, size)
             mag = np.linalg.norm(dfield, axis=-1)
-            meta.update(params=P, field_scale=round(fscale * rscale * tscale, 3),
+            wdx_r, wdx_l = realized_width(dfield, lm_y, size)
+            meta.update(realized_width_right=wdx_r, realized_width_left=wdx_l,
+                        realism_group_scales={k: rinfo.get(k) for k in
+                                              ("rscale_core", "rscale_length", "rscale_emph",
+                                               "rscale_width", "rscale_ratio")},
+                        jacobian_min_face=round(jmin_face, 4), jac_scale=round(float(fscale), 4),
+                        params=P, field_scale=round(fscale * rscale * tscale, 3),
                         realism_scale=round(float(rscale), 3),
                         realism_zmax=rinfo.get("zmax"),
                         severity_tier=tname,
@@ -218,7 +265,8 @@ def process_one(job):
             dfield = np.zeros((G, G, 2), np.float32)
             lm_x = lm_y.copy()
             x_img = _resample_jitter(crop_ws, lm_y, cfg, rng) if cfg["gt_resample"] else y_img.copy()
-            meta.update(params=None, severity_tier="identity", tier_scale=0.0)
+            meta.update(params=None, severity_tier="identity", tier_scale=0.0,
+                        realized_width_right=0.0, realized_width_left=0.0)
         # ---- Option B: input-only degradations
         if cfg["degrade"]:
             deg = sample_degradation(rng, cfg["degrade_strength"])
@@ -245,8 +293,18 @@ def process_one(job):
                          gender=gender or "",
                          severity_tier=meta.get("severity_tier") or "",
                          tier_scale=meta.get("tier_scale", ""),
-                         yaw_deg=meta.get("yaw_deg") if meta.get("yaw_deg") is not None else ""))
-    return rows, None
+                         yaw_deg=meta.get("yaw_deg") if meta.get("yaw_deg") is not None else "",
+                         dataset_version=D.DATASET_VERSION,
+                         face_width=(meta["params"] or {}).get("face_width", "") if meta["params"] else "",
+                         width_asym_tier=(meta["params"] or {}).get("width_asym_tier", "") if meta["params"] else "",
+                         width_asym_weak_mul=(meta["params"] or {}).get("width_asym_weak_mul", "") if meta["params"] else "",
+                         width_asym_side=(meta["params"] or {}).get("width_asym_side", "") if meta["params"] else "",
+                         realized_width_right=meta.get("realized_width_right", ""),
+                         realized_width_left=meta.get("realized_width_left", ""),
+                         inverse_residual_px=meta.get("inverse_residual_px", ""),
+                         jacobian_min_face=meta.get("jacobian_min_face", ""),
+                         field_scale=meta.get("field_scale", ""), jac_scale=meta.get("jac_scale", "")))
+    return rows, skip
 
 
 _CFG = None

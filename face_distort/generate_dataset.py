@@ -25,7 +25,11 @@ from fdlib.split import assign_splits
 
 EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 FIELDS = ["sample_id", "gt_id", "identity_id", "kind", "k", "x_path", "y_path", "meta_path",
-          "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale", "yaw_deg"]
+          "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale", "yaw_deg",
+          # v8: width / asymmetry QA columns (every sampled value is also in meta/<sample_id>.json)
+          "dataset_version", "face_width", "width_asym_tier", "width_asym_weak_mul", "width_asym_side",
+          "realized_width_right", "realized_width_left", "inverse_residual_px", "jacobian_min_face",
+          "field_scale", "jac_scale"]
 
 
 def list_images(root):
@@ -68,15 +72,46 @@ def build_parser():
     ap.add_argument("--min-yaw-deg", type=float, default=0.0, help="with --pose3d: skip faces with |yaw| below")
     ap.add_argument("--max-yaw-deg", type=float, default=45.0, help="with --pose3d: skip faces with |yaw| above")
     ap.add_argument("--no-far-damp", action="store_true", help="with --pose3d: disable far-side damping (ablation)")
+    ap.add_argument("--far-side-mode", choices=["v84", "foreshorten"], default="foreshorten",
+                    help="with --pose3d (v8.4y): how the FAR (receding) half of a turned face is warped. "
+                         "foreshorten (default): its horizontal displacement is scaled by the far/near half-width "
+                         "ratio (perspective foreshortening), so its relative change is <= the near half's. "
+                         "v84: old behaviour (same pixel push on both halves). Identical at yaw 0.")
     ap.add_argument("--max-pad", type=float, default=0.15, help="skip if crop leaves the image by more than this fraction")
     ap.add_argument("--severity", default="natural",
                     help="natural|mixed|dramatic|ugly|low|mild|medium|high|<float>. "
-                         "natural (권장): 모든 유형을 매 샘플에 걸되 세기는 대부분 작고, "
+                         "natural (권장): v8.4부터 각 유형이 자기 확률 p로 독립적으로 켜지고(Bernoulli), 켜진 유형의 세기는 대부분 작고, "
                          "합쳐도 실제 사람처럼 보이게 2.75σ로 자릅니다. "
                          "natural은 샘플마다 전체 세기 티어(거의/조금/많이=update7)를 고릅니다. "
                          "목표는 많이 왜곡하는 게 아니라 덜 매력적이면서 있을 법한 얼굴입니다. "
                          "방향은 update3 한쪽(눈 작아짐, 콧볼 넓어짐 등).")
     ap.add_argument("--p-scale", type=float, default=1.0, help="multiplier for all distortion probabilities")
+    ap.add_argument("--flatjaw-prob", type=float, default=0.28,
+                    help="probability of the update12 flat-jawline axis (weak/retracted chin + "
+                         "wider side jaw, straighter jawline). Even under --severity natural this "
+                         "axis is Bernoulli, not always-on. 0 disables it.")
+    ap.add_argument("--flatjaw-strength", type=float, default=1.0,
+                    help="multiplier on the flat-jawline sigma (default 1.0 = sigma 0.080, "
+                         "comparable to gonial_angle / chin_width)")
+    ap.add_argument("--forehead-scale", type=float, default=1.0,
+                    help="multiplier on forehead_height / forehead_width sigma "
+                         "(default 1.0 already raises both vs update11; leave at 1 unless you want them stronger/weaker)")
+    ap.add_argument("--width-scale", type=float, default=1.0,
+                    help="multiplier on face_width / cheek_width / cheekbone_protrusion sigma "
+                         "(default 1.0 = moderate; keep near 1 so width control does not take over)")
+    ap.add_argument("--morph-scale", type=float, default=1.0,
+                    help="user multiplier on the generic Western-population proportion/angle layer. "
+                         "Effective scale is DEFAULT_MORPH_SCALE (0.24) times this value, so "
+                         "default 1.0 = the designed 0.24 of one pop SD per trait; 0 disables it.")
+    ap.add_argument("--width-asym-prob", type=float, default=0.18,
+                    help="fraction of samples with left/right unbalanced face width (0 disables). "
+                         "v8: tiered, see --width-asym-tier-probs. Applied in the frontalized frame.")
+    ap.add_argument("--width-asym-tier-probs", nargs=3, type=float, default=None,
+                    metavar=("MILD", "STRONG", "EXTREME"),
+                    help="v8 split of the asym samples (default 0.50 0.43 0.07). mild: weak side moves "
+                         "30-60%% of the dominant side; strong: weak side does not move (0%%); "
+                         "extreme: weak side moves the OPPOSITE way (-30..-70%%), keep it rare.")
+
     ap.add_argument("--min-active", type=int, default=None,
                     help="subset 방식일 때만 사용 (natural/ugly는 기본으로 전부 적용하므로 무시)")
     ap.add_argument("--max-active", type=int, default=None,
@@ -179,6 +214,7 @@ def resolve_natural_defaults(a):
     no_tiers = bool(getattr(a, "no_tiers", False))
     a.use_tiers = bool(a.severity == "natural" and sample_all and not no_tiers)
     try:
+        a.width_asym_tier_probs = D.parse_width_asym_tier_probs(getattr(a, "width_asym_tier_probs", None))
         a.tier_probs = D.parse_tier_probs(getattr(a, "tier_probs", None))
         a.tier_scales = D.parse_tier_scales(getattr(a, "tier_scales", None))
     except ValueError as e:
@@ -261,6 +297,88 @@ def merge_partial_into_manifest(out_dir):
     return len(rows)
 
 
+def code_fingerprint():
+    """sha256 over the generator sources actually used for this run (v8: recorded in config.json)."""
+    import hashlib
+    here = os.path.dirname(os.path.abspath(__file__))
+    h, files = hashlib.sha256(), []
+    for root, _, fns in os.walk(here):
+        for fn in sorted(fns):
+            if fn.endswith(".py") and "__pycache__" not in root:
+                p = os.path.join(root, fn)
+                files.append(os.path.relpath(p, here))
+                with open(p, "rb") as f:
+                    h.update(fn.encode() + f.read())
+    return h.hexdigest(), sorted(files)
+
+
+def write_config(a, cfg, jobs):
+    """v8: full, versioned record of how this dataset was made (args + spec + constants + env)."""
+    import platform
+    import cv2
+    import numpy as np
+    sha, files = code_fingerprint()
+    consts = {k: getattr(D, k) for k in (
+        "DATASET_VERSION", "WIDTH_MAX_BOOST", "WIDTH_AMT_MAX", "PREVIEW_19_AMT",
+        "WIDTH_ASYM_AMT_MAX", "PREVIEW_19_ASYM_AMT", "WIDTH_ASYM_TIERS",
+        "DEFAULT_WIDTH_ASYM_TIER_PROBS", "WIDTH_ASYM_WEAK_MUL", "WIDTH_ASYM_MIN_AMT",
+        "FLAT_JAW_AMT_MAX")}
+    rec = dict(dataset_version=D.DATASET_VERSION, created=time.strftime("%Y-%m-%d %H:%M:%S"),
+               code_sha256=sha, code_files=files,
+               env=dict(python=platform.python_version(), numpy=np.__version__, opencv=cv2.__version__),
+               n_input_images=len(jobs),
+               seeding="per-GT rng = default_rng([seed, sha256(gt_id)[:8]]) -> independent of file order/--limit/--resume",
+               width_and_asym_constants=consts,
+               landmark_groups=GROUPS, args={k: v for k, v in vars(a).items()}, spec=cfg["spec"])
+    with open(os.path.join(a.output, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(rec, f, indent=1, default=str)
+
+
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def write_stats(out_dir, rows):
+    """v8: distribution summary so severity/asym/width coverage can be checked before training."""
+    import numpy as np
+    from collections import Counter
+    dist = [r for r in rows if r.get("kind") == "distort"]
+    st = dict(dataset_version=D.DATASET_VERSION, n_pairs=len(rows), n_distort=len(dist),
+              n_identity=len(rows) - len(dist),
+              by_split=dict(Counter(r.get("split", "") for r in rows)),
+              by_severity_tier=dict(Counter(r.get("severity_tier", "") for r in rows)),
+              by_width_asym_tier=dict(Counter(r.get("width_asym_tier", "") for r in dist)))
+    fwv = np.array([v for v in (_f(r.get("face_width")) for r in dist) if v is not None])
+    if fwv.size:
+        a = np.abs(fwv)
+        st["face_width_abs_percentiles"] = {p: round(float(np.percentile(a, p)), 4) for p in (50, 75, 90, 95, 99, 99.9, 100)}
+        st["face_width_widen_fraction"] = round(float((fwv > 0).mean()), 3)
+    rw = np.array([max(v for v in (_f(r.get("realized_width_right")), _f(r.get("realized_width_left"))) if v is not None)
+                   for r in dist if _f(r.get("realized_width_right")) is not None])
+    if rw.size:
+        st["realized_width_max_side_percentiles"] = {p: round(float(np.percentile(rw, p)), 4) for p in (50, 90, 99, 100)}
+    sc = np.array([v for v in (_f(r.get("jac_scale")) for r in dist) if v is not None])
+    if sc.size:   # share of samples whose whole field was shrunk by the smoothness (Jacobian) limit
+        st["jacobian_shrunk_fraction(jac_scale<0.95)"] = round(float((sc < 0.95).mean()), 3)
+    res = np.array([v for v in (_f(r.get("inverse_residual_px")) for r in dist) if v is not None])
+    if res.size:
+        st["inverse_residual_px"] = dict(p50=round(float(np.percentile(res, 50)), 4),
+                                         p99=round(float(np.percentile(res, 99)), 4), max=round(float(res.max()), 4))
+    ids_by_split = {}
+    for r in rows:
+        ids_by_split.setdefault(r.get("split", ""), set()).add(r["identity_id"])
+    sp = [k for k in ids_by_split if k]
+    st["identity_leak_between_splits"] = sorted(
+        {i for a_ in sp for b_ in sp if a_ < b_ for i in ids_by_split[a_] & ids_by_split[b_]})[:20]
+    st["n_identities"] = len({r["identity_id"] for r in rows})
+    with open(os.path.join(out_dir, "dataset_stats.json"), "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1)
+    return st
+
+
 def main():
     a = build_parser().parse_args()
     peak = resolve_active_counts(a)
@@ -305,6 +423,18 @@ def main():
     gender_for_prior = a.gender if a.gender in ("male", "female") else (
         next(iter(stamped)) if len(stamped) == 1 else "all")
     spec = D.spec_for_preset(a.severity, spec)
+    spec = D.apply_flatjaw_overrides(spec, prob=a.flatjaw_prob, strength=a.flatjaw_strength)
+    spec = D.apply_wh_overrides(spec, forehead_scale=a.forehead_scale, width_scale=a.width_scale)
+    fj = spec.get("flat_jawline") or {}
+    print(f"flat_jawline: p={fj.get('p')} sigma={fj.get('sigma')} "
+          f"cap={D.FLAT_JAW_AMT_MAX} (Bernoulli even under natural)")
+    fh, fw = spec.get("forehead_height") or {}, spec.get("forehead_width") or {}
+    print(f"forehead: height p={fh.get('p')} sigma={fh.get('sigma')}  "
+          f"width p={fw.get('p')} sigma={fw.get('sigma')}  "
+          f"(--forehead-scale {a.forehead_scale})")
+    print(f"region_morph: morph_scale={a.morph_scale} "
+          f"effective={D.effective_morph_scale(a.morph_scale):.4f} "
+          f"(DEFAULT_MORPH_SCALE * morph_scale; 0 disables)")
     prior_used = None
     if getattr(a, "use_direction_prior", False):
         spec, prior_used = apply_direction_prior(
@@ -327,11 +457,19 @@ def main():
                 spec[k] = dict(spec[k], mode=mode)
         print("directions: update3 one-sided (eye smaller, alae wider, gender jaw/chin/brow). "
               "Add --use-direction-prior to follow Attractive±1 JSON signs instead.")
+    exempt = [k for k, v in spec.items() if v.get("lock_exempt")]
+    if exempt:
+        print("v8.4m male: two-sided despite the lock (capped enlargement):", ", ".join(exempt))
+    extra = [k for k in getattr(D, "MALE_EXTRA_AXES", {}) if k in spec]
+    if extra:
+        print("v8.4m3 male-only axes: " + ", ".join(
+            f"{k} p={spec[k].get('p')} sigma={spec[k].get('sigma')}" for k in extra)
+            + f"; forehead_height profile={(spec.get('forehead_height') or {}).get('profile', 'band')}")
     if force_sign:
         print("force-sign:", ", ".join(f"{k}={v}" for k, v in force_sign.items()),
               f"  reverse-frac={getattr(a, 'reverse_frac', 0)}")
     if a.sample_all:
-        print(f"preset={a.severity}: all types on, mostly-small strengths, "
+        print(f"preset={a.severity}: each type on with its own p (v8.4 Bernoulli), mostly-small strengths, "
               f"sigma_scale={a.sigma_scale}, realism-clip={a.realism_clip}σ "
               f"(goal: less attractive but still a real-looking face)")
         if getattr(a, "use_tiers", False):
@@ -370,6 +508,16 @@ def main():
             ident = stem
         jobs.append((gi, p, gt_id, str(ident), gender_of_path.get(p, "")))
 
+    n_ident, n_gt = len({j[3] for j in jobs}), len(jobs)
+    if sum(a.split) > 0 and n_gt > 1 and n_ident == n_gt:
+        print(f"WARNING: {n_ident} identities for {n_gt} images -> every image is its own identity, so the "
+              f"train/val/test split is by IMAGE, not by person. If one celebrity has several photos they "
+              f"can leak across splits. Pass --identity-map (e.g. identity_CelebA.txt) or put each "
+              f"person in her own sub-folder (--identity-from parent).")
+    n_unk = sum(str(j[3]).startswith("unk_") for j in jobs)
+    if n_unk:
+        print(f"WARNING: {n_unk} images missing from --identity-map were given unique 'unk_*' identities.")
+
     mpath = os.path.join(a.output, "manifest.csv")
     done_gt, rows = set(), []
     if a.resume:
@@ -382,13 +530,14 @@ def main():
                 r.setdefault("gender", "")
                 r.setdefault("severity_tier", "")
                 r.setdefault("tier_scale", "")
+                for _k in FIELDS:
+                    r.setdefault(_k, "")
             done_gt = {r["gt_id"] for r in rows}
             jobs = [j for j in jobs if j[2] not in done_gt]
             print(f"resume: {len(done_gt)} GT already done, {len(jobs)} remaining")
         else:
             print("resume: no manifest.csv yet, starting from scratch")
-    json.dump(dict(landmark_groups=GROUPS, args={k: v for k, v in vars(a).items()}, spec=cfg["spec"]),
-              open(os.path.join(a.output, "config.json"), "w", encoding="utf-8"), indent=1)
+    write_config(a, cfg, jobs)
 
     skipped = []
     t0 = time.time()
@@ -424,6 +573,10 @@ def main():
         w.writeheader()
         w.writerows(rows)
     os.remove(os.path.join(a.output, "manifest_partial.csv"))
+    st = write_stats(a.output, rows)
+    print("width asym tiers:", st["by_width_asym_tier"], " severity tiers:", st["by_severity_tier"])
+    if st["identity_leak_between_splits"]:
+        print("ERROR: identities present in more than one split:", st["identity_leak_between_splits"])
     sk_path = os.path.join(a.output, "skipped.csv")
     new_file = not (a.resume and os.path.exists(sk_path))
     with open(sk_path, "w" if new_file else "a", newline="", encoding="utf-8") as f:

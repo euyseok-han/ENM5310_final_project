@@ -98,6 +98,9 @@ def main():
                     help="keep only Attractive=+1")
     ap.add_argument("--no-eyeglasses", action="store_true")
     ap.add_argument("--no-hat", action="store_true")
+    ap.add_argument("--count-only", action="store_true",
+                    help="v8.4m: print how many images / identities pass the attribute filter and exit "
+                         "(no face detection; run before a long male selection)")
     a = ap.parse_args()
 
     if a.identity:
@@ -133,6 +136,12 @@ def main():
     else:
         items = [(hq_idx, orig_file, iid, "") for hq_idx, orig_file, iid in items]
 
+    if a.count_only:
+        n_ids = len({it[2] for it in items})
+        print(f"count-only: {len(items)} images, {n_ids} identities pass the attribute filter "
+              f"(frontal/yaw detection usually keeps ~40% of images for frontal; "
+              f"max-per-identity={a.max_per_identity})")
+        return
     from collections import defaultdict
     random.Random(a.seed).shuffle(items)
     os.makedirs(a.out, exist_ok=True)
