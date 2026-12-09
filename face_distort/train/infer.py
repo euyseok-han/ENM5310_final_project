@@ -28,7 +28,7 @@ sys.path.insert(0, str(_ROOT))
 import torch
 
 from fdlib.landmarks import FaceMesh, ensure_model
-from train.align import align_image, paste_back, grey_invalid, flow_validity_weight
+from train.align import align_image, paste_back, grey_invalid, flow_validity_weight, face_blend_mask
 from train.image_io import imread, imwrite
 from train.device import get_device
 from train.flip_map import HEATMAP_IDX
@@ -209,6 +209,65 @@ def predict_crop(model, cfg, crop_bgr, device, strength, use_refine=True):
     return cv2.cvtColor(img, cv2.COLOR_RGB2BGR), flow, out
 
 
+def fullres_alpha(lm, size, valid=None, feather=0.04):
+    """Crop-space face weight for the --full-res path; same mask paste_back builds."""
+    sig = max(6.0, float(feather) * size * 1.5)
+    alpha = face_blend_mask(lm, size, valid=valid, blur_frac=max(0.08, sig / max(size, 1)))
+    alpha = cv2.GaussianBlur(alpha, (0, 0), max(3.0, sig * 0.5))
+    return np.clip(alpha, 0.0, 1.0).astype(np.float32)
+
+
+def fullres_warp(orig_bgr, flow, M, alpha=None, flow_interp=cv2.INTER_CUBIC,
+                 interp=cv2.INTER_CUBIC):
+    """Apply a crop-space backward flow to the ORIGINAL photo with ONE remap.
+
+    flow  : (2,S,S) float, crop pixels, train/warp.py convention
+            out_crop[p] = in_crop[p + flow[p]]  (ch0 = dx right, ch1 = dy down).
+    M     : 2x3, ORIGINAL pixel -> crop pixel (al["M"]).
+    alpha : (S,S) face weight in [0,1] in crop space; the displacement is faded by it
+            (displacement -> 0 outside the face, so no image blending / ghosting).
+
+    For original pixel q: c = M q, d = flow(c) * alpha(c). The sampling position is
+    M^-1 (c + d) = q + A^-1 d  (A = linear part of M), so a zero flow gives the
+    identity map exactly (bit-identical output). Only the crop's bounding box in the
+    original is processed.
+    """
+    flow = np.asarray(flow, np.float32)
+    S = flow.shape[-1]
+    h, w = orig_bgr.shape[:2]
+    M = np.asarray(M, np.float64)
+    A = M[:, :2]
+    Ainv = np.linalg.inv(A)
+    d = flow if alpha is None else flow * np.asarray(alpha, np.float32)[None]
+    # bounding box of the crop square in original pixels
+    corners = np.array([[0, 0], [S - 1, 0], [0, S - 1], [S - 1, S - 1]], np.float64)
+    q = (corners - M[:, 2]) @ Ainv.T
+    pad = 3
+    x0 = max(int(np.floor(q[:, 0].min())) - pad, 0)
+    y0 = max(int(np.floor(q[:, 1].min())) - pad, 0)
+    x1 = min(int(np.ceil(q[:, 0].max())) + pad + 1, w)
+    y1 = min(int(np.ceil(q[:, 1].max())) + pad + 1, h)
+    if x1 <= x0 or y1 <= y0:
+        return orig_bgr.copy()
+    rw, rh = x1 - x0, y1 - y0
+    # ROI pixel (u,v) -> crop: M @ (u+x0, v+y0, 1); sample crop-space flow there
+    Mroi = M.copy()
+    Mroi[:, 2] = A @ np.array([x0, y0], np.float64) + M[:, 2]
+    dd = np.ascontiguousarray(d.transpose(1, 2, 0))        # S,S,2
+    dq = cv2.warpAffine(dd, Mroi, (rw, rh), flags=flow_interp | cv2.WARP_INVERSE_MAP,
+                        borderMode=cv2.BORDER_CONSTANT, borderValue=0)   # (rh,rw,2) crop-space d
+    dq = dq.astype(np.float64)
+    dox = Ainv[0, 0] * dq[..., 0] + Ainv[0, 1] * dq[..., 1]
+    doy = Ainv[1, 0] * dq[..., 0] + Ainv[1, 1] * dq[..., 1]
+    gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float64), np.arange(y0, y1, dtype=np.float64))
+    mapx = (gx + dox).astype(np.float32)
+    mapy = (gy + doy).astype(np.float32)
+    roi = cv2.remap(orig_bgr, mapx, mapy, interp, borderMode=cv2.BORDER_REFLECT)
+    out = orig_bgr.copy()
+    out[y0:y1, x0:x1] = roi
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ckpt", required=True)
@@ -217,6 +276,9 @@ def main():
     ap.add_argument("--strength", type=float, default=1.0, help="flow scale, typically 0..2")
     ap.add_argument("--no-refine", action="store_true", help="geometry only: skip the residual refine head")
     ap.add_argument("--no-paste", action="store_true", help="don't paste back into the original frame")
+    ap.add_argument("--full-res", action="store_true",
+                    help="also write <stem>_fullres.png: the flow is mapped into the ORIGINAL photo and the "
+                         "photo is remapped ONCE at full resolution (sharp; no 256px upscale, no refine head)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--max-yaw", type=float, default=1.0, help="lenient by default so casual photos aren't refused")
     ap.add_argument("--size", type=int, default=None, help="override the checkpoint's crop size (not recommended)")
@@ -324,6 +386,16 @@ def main():
             full = np.hstack([bgr, pasted]) if bgr.shape[0] == pasted.shape[0] else pasted
             imwrite(out_dir / f"{stem}_pasted.png", pasted)
             imwrite(out_dir / f"{stem}_full_before_after.png", full)
+        if args.full_res:
+            flow_fr = out["flow"][0]
+            if valid is not None and float(valid.mean()) < 0.999:
+                wv = torch.from_numpy(flow_validity_weight(valid, size=size)).to(flow_fr.device, torch.float32)
+                flow_fr = flow_fr.float() * wv.view(1, *wv.shape)
+            alpha_fr = fullres_alpha(al.get("lm"), size, valid=valid)
+            fr = fullres_warp(bgr, flow_fr.float().cpu().numpy(), al["M"], alpha_fr)
+            imwrite(out_dir / f"{stem}_fullres.png", fr)
+            full_fr = np.hstack([bgr, fr]) if bgr.shape[0] == fr.shape[0] else fr
+            imwrite(out_dir / f"{stem}_full_before_after_fullres.png", full_fr)
         if args.adapt:
             yd = adapt_info.get("yaw_deg")
             yd_s = f"{yd:.1f}" if yd is not None else "?"

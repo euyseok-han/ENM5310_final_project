@@ -1,0 +1,78 @@
+eval_testset  split=test  rows=2468  identities=133  size=256  LPIPS=unavailable (ModuleNotFoundError)
+data: ['dataset\\dataset_male_front_yaw_m2']
+ckpt m2: runs\flow_male_front_yaw_m2\best.pt   leak: 0 of 133 test identities are in m2's train split (clean)
+baseline 'identity' = output is the distorted input (flow 0). lower is better for epe/epe_move/nme/l1/lpips, higher for psnr/ssim. d = model - baseline. win = share of rows where the model beats the baseline (psnr).
+
+[all]  n=2468
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.448    2.022   0.0124   26.747   0.8264   0.0259      n/a                         
+m2@1                  1.025    1.332   0.0076   28.546   0.8790   0.0198      n/a   +1.799   -0.423   0.87
+m2@1.15               1.017    1.306   0.0075   28.539   0.8798   0.0197      n/a   +1.792   -0.431   0.85
+m2@1.3                1.026    1.305   0.0077   28.446   0.8786   0.0198      n/a   +1.699   -0.422   0.83
+m2@1.5                1.064    1.338   0.0082   28.213   0.8744   0.0203      n/a   +1.466   -0.384   0.80
+
+[kind=distort]  n=2345
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.524    2.022   0.0130   26.073   0.8180   0.0271      n/a                         
+m2@1                  1.063    1.332   0.0079   28.204   0.8748   0.0204      n/a   +2.131   -0.461   0.92
+m2@1.15               1.052    1.306   0.0078   28.230   0.8759   0.0202      n/a   +2.156   -0.472   0.90
+m2@1.3                1.060    1.305   0.0079   28.163   0.8749   0.0203      n/a   +2.089   -0.464   0.88
+m2@1.5                1.097    1.338   0.0085   27.956   0.8709   0.0208      n/a   +1.883   -0.427   0.84
+
+[kind=identity]  n=123
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.587   0.9875   0.0038      n/a                         
+m2@1                  0.296      n/a   0.0020   35.069   0.9588   0.0093      n/a   -4.517   +0.296   0.01
+m2@1.15               0.341      n/a   0.0023   34.439   0.9532   0.0100      n/a   -5.148   +0.341   0.01
+m2@1.3                0.385      n/a   0.0026   33.847   0.9477   0.0106      n/a   -5.740   +0.385   0.01
+m2@1.5                0.444      n/a   0.0030   33.114   0.9402   0.0115      n/a   -6.473   +0.444   0.01
+
+[pose=frontal]  n=1458
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.462    2.039   0.0126   26.426   0.8216   0.0268      n/a                         
+m2@1                  0.977    1.263   0.0071   28.536   0.8818   0.0196      n/a   +2.110   -0.486   0.89
+m2@1.15               0.966    1.233   0.0070   28.546   0.8830   0.0195      n/a   +2.119   -0.496   0.86
+m2@1.3                0.976    1.233   0.0072   28.449   0.8816   0.0196      n/a   +2.023   -0.486   0.85
+m2@1.5                1.019    1.273   0.0078   28.184   0.8765   0.0202      n/a   +1.758   -0.443   0.81
+
+[pose=yaw]  n=1010
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.427    1.999   0.0121   27.209   0.8334   0.0246      n/a                         
+m2@1                  1.094    1.433   0.0083   28.561   0.8749   0.0201      n/a   +1.351   -0.333   0.85
+m2@1.15               1.090    1.413   0.0083   28.529   0.8751   0.0201      n/a   +1.320   -0.337   0.84
+m2@1.3                1.099    1.411   0.0084   28.442   0.8742   0.0201      n/a   +1.232   -0.328   0.82
+m2@1.5                1.128    1.434   0.0087   28.254   0.8712   0.0205      n/a   +1.045   -0.299   0.78
+
+[tier=almost]  n=695
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.464    0.902   0.0041   31.897   0.9323   0.0120      n/a                         
+m2@1                  0.439    0.668   0.0037   33.001   0.9462   0.0113      n/a   +1.104   -0.025   0.79
+m2@1.15               0.466    0.688   0.0039   32.789   0.9434   0.0116      n/a   +0.892   +0.002   0.74
+m2@1.3                0.498    0.718   0.0041   32.534   0.9401   0.0121      n/a   +0.637   +0.034   0.71
+m2@1.5                0.546    0.771   0.0044   32.151   0.9349   0.0127      n/a   +0.253   +0.082   0.63
+
+[tier=identity]  n=123
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.587   0.9875   0.0038      n/a                         
+m2@1                  0.296      n/a   0.0020   35.069   0.9588   0.0093      n/a   -4.517   +0.296   0.01
+m2@1.15               0.341      n/a   0.0023   34.439   0.9532   0.0100      n/a   -5.148   +0.341   0.01
+m2@1.3                0.385      n/a   0.0026   33.847   0.9477   0.0106      n/a   -5.740   +0.385   0.01
+m2@1.5                0.444      n/a   0.0030   33.114   0.9402   0.0115      n/a   -6.473   +0.444   0.01
+
+[tier=slight]  n=803
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.410    1.897   0.0121   25.138   0.8102   0.0270      n/a                         
+m2@1                  1.002    1.275   0.0079   27.591   0.8745   0.0202      n/a   +2.453   -0.409   0.96
+m2@1.15               0.997    1.255   0.0079   27.664   0.8756   0.0201      n/a   +2.526   -0.413   0.95
+m2@1.3                1.008    1.257   0.0080   27.642   0.8748   0.0202      n/a   +2.504   -0.402   0.94
+m2@1.5                1.045    1.289   0.0084   27.498   0.8712   0.0206      n/a   +2.360   -0.365   0.91
+
+[tier=strong]  n=847
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              2.502    3.056   0.0213   22.181   0.7316   0.0395      n/a                         
+m2@1                  1.633    1.926   0.0114   24.849   0.8165   0.0280      n/a   +2.668   -0.869   0.98
+m2@1.15               1.586    1.858   0.0110   25.025   0.8208   0.0274      n/a   +2.843   -0.916   0.98
+m2@1.3                1.571    1.829   0.0111   25.069   0.8216   0.0272      n/a   +2.888   -0.931   0.97
+m2@1.5                1.597    1.847   0.0118   24.948   0.8182   0.0276      n/a   +2.766   -0.905   0.94
+
+best strength for m2 on this test set: 1.15 (by epe). Note: the test set has the training distortion distribution; real photos often need more.
