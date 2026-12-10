@@ -76,7 +76,7 @@ DEFAULT_SPEC = {
     "eye_tilt":        dict(p=0.60, sigma=0.050, mode="pos"),     # 눈꼬리 처짐
     "eye_tilt_asym":   dict(p=0.55, sigma=0.034, mode="pos"),     # 한쪽만 추가 처짐 (v8.4: p로 켜짐)
     "eye_distance":    dict(p=0.32, sigma=0.028, mode="pos"),     # 미간 벌어짐 (update3)
-    "eye_vertical":    dict(p=0.35, sigma=0.016, mode="pos"),     # 눈 위치 하강
+    "eye_vertical":    dict(p=0.35, sigma=0.08, mode="signed"),     # 눈 위치 하강
     "eye_asym_shift":  dict(p=0.55, sigma=0.036, mode="signed"),  # 한쪽 눈 위/아래 (update9 약간 강화)
     "eye_asym_scale":  dict(p=0.55, sigma=0.16, mode="neg"),     # 한쪽 눈만 더 작아짐
     "eye_asym_opening": dict(p=0.55, sigma=0.18, mode="neg"),    # 한쪽 눈꺼풀 틈만 더 좁아짐
@@ -126,7 +126,7 @@ DEFAULT_SPEC = {
     "face_asymmetry":  dict(p=0.40, sigma=0.018, mode="pos"),     # 한쪽 얼굴 살짝
     "brow_height_asym": dict(p=0.55, sigma=0.022, mode="signed"), # 한쪽 눈썹 높이
     "chin_shift":      dict(p=0.55, sigma=0.018, mode="signed"), # 턱/턱선 가벼운 횡이동
-    "forehead_height": dict(p=0.82, sigma=0.078, mode="pos", tail="heavy"),  # update12: taller forehead more often/stronger so the model shrinks a large forehead
+    "forehead_height": dict(p=0.50, sigma=0.065, mode="pos", tail="heavy", profile="shift"),  # update12: taller forehead more often/stronger so the model shrinks a large forehead
     "forehead_width":  dict(p=0.70, sigma=0.038, mode="pos", tail="heavy"),  # update12b: lower σ; smooth broad width, no corner horns
     "face_width":      dict(p=0.55, sigma=0.048, mode="bias_pos", narrow_frac=0.12,
                             tail="heavy", tail_p=0.30, tail_lo=2.55, tail_hi=3.50,
@@ -228,7 +228,7 @@ UPDATE9_ONLY_AXES = (
     "nose_axis_tilt", "mouth_tilt", "mouth_shift", "upper_lip_asym",
 )
 UPDATE8_SPEC_PATCH = {
-    "forehead_height": dict(p=0.25, sigma=0.036, mode="neg"),
+    "forehead_height": dict(p=0.55, sigma=0.078, mode="neg"),
     "forehead_width": dict(p=0.18, sigma=0.028, mode="pos"),
     "face_width": dict(p=0.28, sigma=0.020, mode="pos", wh_couple=False),
     "face_length": dict(p=0.28, sigma=0.018, mode="pos"),
@@ -362,8 +362,8 @@ MALE_SPEC_OVERRIDES = {
     "flat_jawline":    dict(p=0.15),                           # retract/blunt chin + boxy flare; lower p so men are not V-lined
     # --- v8.4m3 (Sky t236u) ---
     "eye_distance":    dict(mode="bias_pos", narrow_frac=0.35),  # wide-set 65 / close-set 35, same max both sides
-    "forehead_height": dict(profile="shift"),                  # same p/σ; hair above the hairline slides up instead of
-                                                                # being squeezed (v8.4 band profile lost ~2/3 to the Jacobian guard)
+    "forehead_height": dict(sigma=0.078),  # update12: taller forehead more often/stronger so the model shrinks a large forehead
+    
 }
 
 # v8.4m3 male-only NEW axes (Sky t236u). Not in DEFAULT_SPEC, so female / "all" specs and their
