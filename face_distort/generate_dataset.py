@@ -29,7 +29,9 @@ FIELDS = ["sample_id", "gt_id", "identity_id", "kind", "k", "x_path", "y_path", 
           # v8: width / asymmetry QA columns (every sampled value is also in meta/<sample_id>.json)
           "dataset_version", "face_width", "width_asym_tier", "width_asym_weak_mul", "width_asym_side",
           "realized_width_right", "realized_width_left", "inverse_residual_px", "jacobian_min_face",
-          "field_scale", "jac_scale"]
+          "field_scale", "jac_scale",
+          # u14: partial-path samples (kind=path); empty for distort / identity rows
+          "path_frac"]
 
 
 def list_images(root):
@@ -60,6 +62,16 @@ def build_parser():
     ap.add_argument("-k", "--k", type=int, default=5, help="distorted variants per GT image")
     ap.add_argument("--id-fraction", type=float, default=0.05,
                     help="fraction of ALL pairs that are identity pairs (x=y, no geometric change)")
+    ap.add_argument("--path-fracs", default=None,
+                    help="u14 (opt-in, default off): comma list of fractions t, e.g. 0.6,0.3,-0.2. For EVERY "
+                         "distorted variant also write kind=path pairs whose input is the same final field "
+                         "scaled by t (x_t = GT warped by t*d; t<0 = past the GT on the opposite side), "
+                         "target y = GT, saved flow = t*d. Teaches 'smaller correction near the optimum' "
+                         "and 'overshoot -> come back'. Adds len(fracs) pairs per variant. Identity pairs "
+                         "are then sized against ALL pairs so they stay ~--id-fraction. A partial whose "
+                         "t*d folds (Jacobian <= --min-jac) is skipped.")
+    ap.add_argument("--path-prob", type=float, default=1.0,
+                    help="u14: keep each partial with this probability (own rng; 1.0 = all)")
     ap.add_argument("--size", type=int, default=512, help="output crop size (square)")
     ap.add_argument("--supersample", type=int, default=2,
                     help="warp at size*N then INTER_AREA downscale (reduces resampling softness)")
@@ -346,8 +358,11 @@ def write_stats(out_dir, rows):
     import numpy as np
     from collections import Counter
     dist = [r for r in rows if r.get("kind") == "distort"]
+    paths = [r for r in rows if r.get("kind") == "path"]
     st = dict(dataset_version=D.DATASET_VERSION, n_pairs=len(rows), n_distort=len(dist),
-              n_identity=len(rows) - len(dist),
+              n_identity=sum(r.get("kind") == "identity" for r in rows),
+              n_path=len(paths),
+              path_by_frac=dict(Counter(str(r.get("path_frac", "")) for r in paths)),
               by_split=dict(Counter(r.get("split", "") for r in rows)),
               by_severity_tier=dict(Counter(r.get("severity_tier", "") for r in rows)),
               by_width_asym_tier=dict(Counter(r.get("width_asym_tier", "") for r in dist)))
@@ -383,6 +398,12 @@ def main():
     a = build_parser().parse_args()
     peak = resolve_active_counts(a)
     a = resolve_natural_defaults(a)
+    try:
+        a.path_fracs = list(PL.parse_path_fracs(a.path_fracs)) or None
+    except ValueError as e:
+        sys.exit(str(e))
+    if not (0.0 < float(a.path_prob) <= 1.0):
+        sys.exit("--path-prob must be in (0, 1]")
     imgs = list_images(a.input)
     if a.limit:
         imgs = imgs[:a.limit]
@@ -459,7 +480,21 @@ def main():
               "Add --use-direction-prior to follow Attractive±1 JSON signs instead.")
     exempt = [k for k, v in spec.items() if v.get("lock_exempt")]
     if exempt:
-        print("v8.4m male: two-sided despite the lock (capped enlargement):", ", ".join(exempt))
+        print("two-sided despite the update3 lock (lock_exempt; capped reverse side):", ", ".join(exempt))
+    u14 = [k for k in getattr(D, "FEMALE_U14_OVERRIDES", {}) if k in spec
+           and (spec[k].get("reverse_frac") or spec[k].get("narrow_frac") is not None)]
+    if (a.gender == "female" or gender_for_prior == "female") and u14:
+        print("u14 female two-sided: " + ", ".join(
+            f"{k} " + (f"rev={spec[k].get('reverse_frac')}x{spec[k].get('reverse_scale')}"
+                       if spec[k].get("reverse_frac") else f"narrow={spec[k].get('narrow_frac')}")
+            for k in u14))
+    if a.path_fracs:
+        n_p = len(a.path_fracs) * float(a.path_prob)
+        print(f"u14 path samples: fracs={a.path_fracs} prob={a.path_prob} -> ~{n_p:.2f} extra pairs per "
+              f"distorted variant (~x{1 + n_p:.2f} dataset); identity pairs sized to "
+              f"{a.id_fraction:.0%} of all pairs")
+    else:
+        print("u14 path samples: off (--path-fracs not set)")
     extra = [k for k in getattr(D, "MALE_EXTRA_AXES", {}) if k in spec]
     if extra:
         print("v8.4m3 male-only axes: " + ", ".join(
@@ -587,7 +622,8 @@ def main():
     from collections import Counter
     n_gt = len({r["gt_id"] for r in rows})
     print(f"\ndone in {time.time()-t0:.1f}s: {len(rows)} pairs from {n_gt} GT images "
-          f"({sum(r['kind']=='identity' for r in rows)} identity pairs); skipped {len(skipped)}: "
+          f"({sum(r['kind']=='identity' for r in rows)} identity, "
+          f"{sum(r['kind']=='path' for r in rows)} path pairs); skipped {len(skipped)}: "
           f"{dict(Counter(s[1] for s in skipped))}")
     print(f"manifest: {mpath}   skip log: {os.path.join(a.output, 'skipped.csv')}")
 

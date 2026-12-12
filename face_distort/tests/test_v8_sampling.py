@@ -62,9 +62,11 @@ def test_caps_and_tiers():
     assert abs(D.WIDTH_AMT_MAX - 1.15 * a19) < 5e-6
     assert D.WIDTH_ASYM_AMT_MAX <= 0.90 * D.PREVIEW_19_ASYM_AMT + 1e-9
     assert abs(D.WIDTH_ASYM_AMT_MAX - 0.099) < 1e-9
-    # v8.2 width behaviour frozen
-    assert SPEC["face_width"]["narrow_frac"] == 0.12
-    assert SPEC["cheek_width"]["narrow_frac"] == 0.12
+    # v8.2 width behaviour frozen in DEFAULT_SPEC; u14 raises the FEMALE narrow share to 0.30
+    assert D.DEFAULT_SPEC["face_width"]["narrow_frac"] == 0.12
+    assert D.DEFAULT_SPEC["cheek_width"]["narrow_frac"] == 0.12
+    assert SPEC["face_width"]["narrow_frac"] == 0.30
+    assert SPEC["cheek_width"]["narrow_frac"] == 0.30
     assert D.DEFAULT_WIDTH_ASYM_TIER_PROBS == (0.50, 0.43, 0.07)
 
 
@@ -175,7 +177,8 @@ def test_width_stats_unchanged_from_v82():
     # narrow_frac=0.12 => ~88% widen; allow sampling noise
     # (v8.4: stats are over width-ON samples; on-rate itself follows p=0.55)
     assert abs(n_on / n - SPEC["face_width"]["p"]) < 0.03, n_on / n
-    assert 0.85 <= widen / n_on <= 0.92, widen / n_on
+    # u14: female narrow_frac 0.12 -> 0.30 => ~70% widen
+    assert 0.66 <= widen / n_on <= 0.74, widen / n_on
     assert abs(asym_n / n_on - 0.18) < 0.03, asym_n / n_on
     if asym_n:
         assert abs(tiers["mild"] / asym_n - 0.50) < 0.08
@@ -231,7 +234,7 @@ def test_v84_tuned_axes_and_gender_override():
     assert SPEC["nose_length"].get("tail") == "heavy"          # unchanged
     # width stays as v8.3c
     fw = SPEC["face_width"]
-    assert fw["p"] == 0.55 and fw["sigma"] == 0.048 and fw["narrow_frac"] == 0.12
+    assert fw["p"] == 0.55 and fw["sigma"] == 0.048 and fw["narrow_frac"] == 0.30   # u14 female (DEFAULT 0.12)
     # morph: nose_w / midface / chin_len halved, face_w untouched
     for t in ("nose_w", "midface", "chin_len"):
         assert W.POP_TRAITS[t]["mult"] == 0.5
@@ -425,7 +428,7 @@ def test_far_side_asym_tiers_jacobian_and_modes():
 
 
 def test_dataset_version_and_cli():
-    assert D.DATASET_VERSION == "v8.4m3"
+    assert D.DATASET_VERSION == "v8.4m3u14"
     import generate_dataset as gd
     ap = gd.build_parser()
     assert ap.parse_args(["--input", "x", "--output", "y"]).far_side_mode == "foreshorten"

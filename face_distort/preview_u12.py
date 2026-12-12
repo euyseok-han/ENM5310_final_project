@@ -355,7 +355,8 @@ def direction_params(spec, axes, direction, rng, gender, sigma_scale=0.30, morph
     P["severity"] = 1.0
     P["gender"] = gender or ""
     P["sample_all"] = False
-    P["force_sign"] = dict(D.UPDATE3_LOCKS)
+    # u14: lock_exempt keys (male eyes, female nostril_width) are not locked, as in sample_params
+    P["force_sign"] = {k: v for k, v in D.UPDATE3_LOCKS.items() if not (spec.get(k) or {}).get("lock_exempt")}
     P["force_ala_widen"] = axis_effective_mode(spec, "nostril_width") == "pos"
     fh_prof = (spec.get("forehead_height") or {}).get("profile")
     if fh_prof:   # v8.4m3 male: same flag sample_params sets
@@ -371,6 +372,9 @@ def direction_params(spec, axes, direction, rng, gender, sigma_scale=0.30, morph
         if P[k] != 0.0:
             active.append(k)
     requested = {k: P[k] for k in axes if k != "region_morph"}
+    if float(P.get("nostril_width") or 0) < 0:   # u14 female reversed alae: no abs() / widen guard
+        P["force_ala_widen"] = False
+        P.setdefault("reversed", []).append("nostril_width")
     # --- same interaction rules as sample_params (order kept) ---
     if float(P.get("jaw_rounding") or 0) > 0:
         D._resolve_jaw_rounding_conflicts(P)

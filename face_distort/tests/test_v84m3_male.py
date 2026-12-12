@@ -29,10 +29,11 @@ def test_female_and_all_have_no_new_keys():
     for g in ("female", "all"):
         sp = pipeline_spec(g)
         assert not any(k in sp for k in NEW), g
-        assert "profile" not in sp["forehead_height"], g
+        # Sky 2026-12-08 hand edit: DEFAULT forehead_height uses the "shift" profile for every gender
+        assert sp["forehead_height"].get("profile") == "shift", g
         assert sp["eye_distance"]["mode"] == "pos", g
         P = draw(sp, 3, seed=1, gender=g if g != "all" else "")
-        assert "forehead_profile" not in P and not any(k in P for k in NEW)
+        assert P.get("forehead_profile") == "shift" and not any(k in P for k in NEW)
     assert not any(k in D.DEFAULT_SPEC for k in NEW)
 
 

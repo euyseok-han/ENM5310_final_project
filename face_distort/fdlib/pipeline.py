@@ -139,6 +139,60 @@ def _resample_jitter(crop_ws, lm_y, cfg, rng):
     return D.apply_pull_map(crop_ws, u, size, ss, INTERP[cfg["interp"]])
 
 
+def parse_path_fracs(spec):
+    """'0.6,0.3,-0.2' -> (0.6, 0.3, -0.2). Empty / None / 'off' -> (). t=0 is rejected (that is an
+    identity pair; use --id-fraction), |t| > 1.5 is rejected (beyond the designed distortion)."""
+    if spec is None:
+        return ()
+    if isinstance(spec, (list, tuple)):
+        vals = [float(v) for v in spec]
+    else:
+        txt = str(spec).strip().lower()
+        if txt in ("", "off", "none", "0"):
+            return ()
+        vals = [float(v) for v in txt.replace(" ", ",").split(",") if v.strip()]
+    out = []
+    for t in vals:
+        if abs(t) < 1e-6:
+            raise ValueError("--path-fracs: 0 is an identity pair; use --id-fraction instead")
+        if abs(t) > 1.5:
+            raise ValueError(f"--path-fracs: |{t}| > 1.5 is outside the designed distortion range")
+        if t not in out:
+            out.append(round(float(t), 4))
+    return tuple(out)
+
+
+def path_field(dfield, t):
+    """u14 partial-path field. dfield is the restoration flow of the full variant
+    (y(p) = x(p + d(p)), lm_x = lm_y + d(lm_y)). Scaling it by t gives a face that is the fraction t
+    of the way from the GT to the full variant (t < 0: past the GT on the opposite side). The SAME
+    convention holds for the scaled field, so t * d is exactly the restoration flow of x_t."""
+    return (np.asarray(dfield, np.float32) * np.float32(t)).astype(np.float32)
+
+
+def render_path_sample(crop_ws, lm_y, dfield, t, size, ss, interp, min_jac):
+    """Render x_t for the partial-path field t * dfield. Returns a dict, or None if t * dfield folds
+    (min Jacobian <= min_jac; can only happen for t < 0 or t > 1, or rarely in between)."""
+    d_t = path_field(dfield, t)
+    jmin = float(D.jacobian_det(d_t, size).min())
+    if jmin <= float(min_jac):
+        return None
+    u, resid = D.invert_flow(d_t, size)
+    x_img = D.apply_pull_map(crop_ws, u, size, ss, interp)
+    lm_x = lm_y + D.sample_field(d_t, lm_y, size)
+    return dict(dfield=d_t, x_img=x_img, lm_x=lm_x, jmin=jmin, resid=float(resid))
+
+
+def id_pairs_expected(id_fraction, k, n_path_per_variant=0):
+    """Expected identity pairs per GT so identity is ~id_fraction of ALL pairs. u14: with
+    --path-fracs every distorted variant brings n_path_per_variant extra pairs, so they are counted
+    too (identity share stays ~id_fraction instead of dropping to id_fraction / (1 + n_path))."""
+    n_non_id = k * (1 + int(n_path_per_variant))
+    if id_fraction >= 1:
+        return float(n_non_id)
+    return id_fraction * n_non_id / max(1e-9, 1 - id_fraction)
+
+
 def process_one(job):
     """job = (gt_index, path, gt_id, identity_id[, gender]). Returns (rows, skip_or_None)."""
     gi, path, gt_id, ident = job[:4]
@@ -177,9 +231,55 @@ def process_one(job):
 
     # decide number of identity pairs so that they are ~id_fraction of ALL pairs
     K = cfg["k"]
-    exp_id = cfg["id_fraction"] * K / max(1e-9, 1 - cfg["id_fraction"]) if cfg["id_fraction"] < 1 else K
+    path_fracs = parse_path_fracs(cfg.get("path_fracs"))
+    path_prob = float(cfg.get("path_prob", 1.0) if cfg.get("path_prob") is not None else 1.0)
+    exp_id = id_pairs_expected(cfg["id_fraction"], K,
+                               len(path_fracs) * path_prob if path_fracs else 0)
     n_id = int(np.floor(exp_id)) + int(rng.random() < exp_id - np.floor(exp_id))
     plan = [("distort", k) for k in range(K)] + [("identity", j) for j in range(n_id)]
+
+    face_m = D.face_mask(lm_y, size, G) > 0.5
+
+    def _emit(sid, kind, k, meta, x_img, lm_x, dfield, deg_rng, path_frac=""):
+        flow_path = ""
+        # ---- Option B: input-only degradations
+        if cfg["degrade"]:
+            deg = sample_degradation(deg_rng, cfg["degrade_strength"])
+            x_img = apply_degradation(x_img, deg, deg_rng)
+        else:
+            deg = {}
+        meta["degradation"] = deg
+        meta["landmarks_x"] = _r2(lm_x)
+        xpath = os.path.join("x", f"{sid}.{fmt}")
+        _imwrite(os.path.join(out, xpath), x_img, fmt)
+        if cfg["save_flow"]:
+            fr = cfg["flow_res"]
+            fl = cv2.resize(dfield, (fr, fr), interpolation=cv2.INTER_AREA if fr < G else cv2.INTER_CUBIC)
+            flow_path = os.path.join("flow", f"{sid}.npy")
+            np.save(os.path.join(out, flow_path), fl.astype(np.float16))
+        meta.update(x_path=xpath, flow_path=flow_path)
+        mpath = os.path.join("meta", f"{sid}.json")
+        with open(os.path.join(out, mpath), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        rows.append(dict(sample_id=sid, gt_id=gt_id, identity_id=ident, kind=kind, k=k, x_path=xpath,
+                         y_path=ypath, meta_path=mpath, flow_path=flow_path,
+                         active="|".join(meta["params"]["active"]) if meta["params"] else "",
+                         severity=meta["params"]["severity"] if meta["params"] else 0, split="",
+                         gender=gender or "",
+                         severity_tier=meta.get("severity_tier") or "",
+                         tier_scale=meta.get("tier_scale", ""),
+                         yaw_deg=meta.get("yaw_deg") if meta.get("yaw_deg") is not None else "",
+                         dataset_version=D.DATASET_VERSION,
+                         face_width=(meta["params"] or {}).get("face_width", "") if meta["params"] else "",
+                         width_asym_tier=(meta["params"] or {}).get("width_asym_tier", "") if meta["params"] else "",
+                         width_asym_weak_mul=(meta["params"] or {}).get("width_asym_weak_mul", "") if meta["params"] else "",
+                         width_asym_side=(meta["params"] or {}).get("width_asym_side", "") if meta["params"] else "",
+                         realized_width_right=meta.get("realized_width_right", ""),
+                         realized_width_left=meta.get("realized_width_left", ""),
+                         inverse_residual_px=meta.get("inverse_residual_px", ""),
+                         jacobian_min_face=meta.get("jacobian_min_face", ""),
+                         field_scale=meta.get("field_scale", ""), jac_scale=meta.get("jac_scale", ""),
+                         path_frac=path_frac))
 
     for kind, k in plan:
         sid = f"{gt_id}_{'d' if kind == 'distort' else 'i'}{k:02d}"
@@ -267,43 +367,33 @@ def process_one(job):
             x_img = _resample_jitter(crop_ws, lm_y, cfg, rng) if cfg["gt_resample"] else y_img.copy()
             meta.update(params=None, severity_tier="identity", tier_scale=0.0,
                         realized_width_right=0.0, realized_width_left=0.0)
-        # ---- Option B: input-only degradations
-        if cfg["degrade"]:
-            deg = sample_degradation(rng, cfg["degrade_strength"])
-            x_img = apply_degradation(x_img, deg, rng)
-        else:
-            deg = {}
-        meta["degradation"] = deg
-        meta["landmarks_x"] = _r2(lm_x)
-        xpath = os.path.join("x", f"{sid}.{fmt}")
-        _imwrite(os.path.join(out, xpath), x_img, fmt)
-        if cfg["save_flow"]:
-            fr = cfg["flow_res"]
-            fl = cv2.resize(dfield, (fr, fr), interpolation=cv2.INTER_AREA if fr < G else cv2.INTER_CUBIC)
-            flow_path = os.path.join("flow", f"{sid}.npy")
-            np.save(os.path.join(out, flow_path), fl.astype(np.float16))
-        meta.update(x_path=xpath, flow_path=flow_path)
-        mpath = os.path.join("meta", f"{sid}.json")
-        with open(os.path.join(out, mpath), "w", encoding="utf-8") as f:
-            json.dump(meta, f)
-        rows.append(dict(sample_id=sid, gt_id=gt_id, identity_id=ident, kind=kind, k=k, x_path=xpath,
-                         y_path=ypath, meta_path=mpath, flow_path=flow_path,
-                         active="|".join(meta["params"]["active"]) if meta["params"] else "",
-                         severity=meta["params"]["severity"] if meta["params"] else 0, split="",
-                         gender=gender or "",
-                         severity_tier=meta.get("severity_tier") or "",
-                         tier_scale=meta.get("tier_scale", ""),
-                         yaw_deg=meta.get("yaw_deg") if meta.get("yaw_deg") is not None else "",
-                         dataset_version=D.DATASET_VERSION,
-                         face_width=(meta["params"] or {}).get("face_width", "") if meta["params"] else "",
-                         width_asym_tier=(meta["params"] or {}).get("width_asym_tier", "") if meta["params"] else "",
-                         width_asym_weak_mul=(meta["params"] or {}).get("width_asym_weak_mul", "") if meta["params"] else "",
-                         width_asym_side=(meta["params"] or {}).get("width_asym_side", "") if meta["params"] else "",
-                         realized_width_right=meta.get("realized_width_right", ""),
-                         realized_width_left=meta.get("realized_width_left", ""),
-                         inverse_residual_px=meta.get("inverse_residual_px", ""),
-                         jacobian_min_face=meta.get("jacobian_min_face", ""),
-                         field_scale=meta.get("field_scale", ""), jac_scale=meta.get("jac_scale", "")))
+        _emit(sid, kind, k, meta, x_img, lm_x, dfield, rng)
+        # ---- u14: partial-path samples of this distorted variant (opt-in --path-fracs)
+        if kind == "distort" and path_fracs:
+            # own rng: never touches the main per-GT stream, so every existing sample is identical
+            # with or without --path-fracs (also with --degrade / --gt-resample).
+            prng = np.random.default_rng([int(cfg["seed"]), stable_seed(gt_id), 0x9A7, int(k)])
+            for j, t in enumerate(path_fracs):
+                if path_prob < 1.0 and prng.random() >= path_prob:
+                    continue
+                ps = render_path_sample(crop_ws, lm_y, dfield, t, size, ss, interp, cfg["min_jac"])
+                if ps is None:
+                    continue          # t * dfield folds -> drop only this partial
+                psid = f"{sid}p{j}"
+                pmag = np.linalg.norm(ps["dfield"], axis=-1)
+                pw_r, pw_l = realized_width(ps["dfield"], lm_y, size)
+                pmeta = dict(meta, sample_id=psid, kind="path", k=k, path_frac=float(t),
+                             path_parent=sid,
+                             field_scale=round(float(meta.get("field_scale", 1.0)) * float(t), 4),
+                             jacobian_min=round(ps["jmin"], 4),
+                             jacobian_min_face=round(float(D.jacobian_det(ps["dfield"], size)[face_m].min()), 4)
+                             if face_m.any() else round(ps["jmin"], 4),
+                             inverse_residual_px=round(ps["resid"], 4),
+                             max_disp_px=round(float(pmag.max()), 3),
+                             mean_disp_px_in_face=round(float(pmag[face_m].mean()), 3) if face_m.any() else 0.0,
+                             realized_width_right=pw_r, realized_width_left=pw_l)
+                _emit(psid, "path", k, pmeta, ps["x_img"], ps["lm_x"], ps["dfield"], prng,
+                      path_frac=float(t))
     return rows, skip
 
 

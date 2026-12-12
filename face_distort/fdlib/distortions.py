@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .landmarks import GROUPS, IDX, forehead_points
 
-DATASET_VERSION = "v8.4m3"
+DATASET_VERSION = "v8.4m3u14"
 
 # ---- v8.1 width controls (ONLY face_width / width_asym; all other axes are unchanged from v7) ----
 # User-approved visual reference: preview_u12 --isolate --force-strength 1.9
@@ -69,61 +69,61 @@ DEFAULT_SPEC = {
     # All default modes are one-sided toward the less-attractive direction.
     # Gender overrides (jaw / chin / brow) are applied in spec_for_gender().
     # --- eyes (independent axes) ---
-    "eye_width":       dict(p=0.55, sigma=0.26, mode="neg",
-                            reverse_frac=0.20, reverse_scale=1.0),  # 가로 축소, 20%는 확대 (update7: 뚜렷하게)
-    "eye_opening":     dict(p=0.55, sigma=0.28, mode="neg"),     # 세로/눈꺼풀 틈 축소 (가우시안, update7 강화)
+    "eye_width":       dict(p=0.5, sigma=0.4, mode="neg",
+                            reverse_frac=0.40, reverse_scale=1.0),  # 가로 축소, 20%는 확대 (update7: 뚜렷하게)
+    "eye_opening":     dict(p=0.5, sigma=0.4, mode="neg", reverse_frac=0.40, reverse_scale=1.0),     # 세로/눈꺼풀 틈 축소 (가우시안, update7 강화)
     "eye_size":        dict(p=0.0,  sigma=0.090, mode="neg"),     # legacy; natural에서는 끔 (width+opening으로 분리)
-    "eye_tilt":        dict(p=0.60, sigma=0.050, mode="pos"),     # 눈꼬리 처짐
-    "eye_tilt_asym":   dict(p=0.55, sigma=0.034, mode="pos"),     # 한쪽만 추가 처짐 (v8.4: p로 켜짐)
+    "eye_tilt":        dict(p=0.4, sigma=0.050, mode="pos"),     # 눈꼬리 처짐
+    "eye_tilt_asym":   dict(p=0.2, sigma=0.034, mode="pos"),     # 한쪽만 추가 처짐 (v8.4: p로 켜짐)
     "eye_distance":    dict(p=0.32, sigma=0.028, mode="pos"),     # 미간 벌어짐 (update3)
     "eye_vertical":    dict(p=0.35, sigma=0.08, mode="signed"),     # 눈 위치 하강
-    "eye_asym_shift":  dict(p=0.55, sigma=0.036, mode="signed"),  # 한쪽 눈 위/아래 (update9 약간 강화)
-    "eye_asym_scale":  dict(p=0.55, sigma=0.16, mode="neg"),     # 한쪽 눈만 더 작아짐
-    "eye_asym_opening": dict(p=0.55, sigma=0.18, mode="neg"),    # 한쪽 눈꺼풀 틈만 더 좁아짐
+    "eye_asym_shift":  dict(p=0.2, sigma=0.036, mode="signed"),  # 한쪽 눈 위/아래 (update9 약간 강화)
+    "eye_asym_scale":  dict(p=0.2, sigma=0.16, mode="neg"),     # 한쪽 눈만 더 작아짐
+    "eye_asym_opening": dict(p=0.2, sigma=0.18, mode="neg"),    # 한쪽 눈꺼풀 틈만 더 좁아짐
     "brow_eye_gap":    dict(p=0.32, sigma=0.020, mode="neg"),     # default: 눈썹 하강; male override: 상승
     "brow_tilt":       dict(p=0.35, sigma=0.018, mode="pos"),     # 눈썹 꼬리 처짐
     "brow_arch":       dict(p=0.22, sigma=0.014, mode="pos"),     # 아치 납작 (중간이 내려감)
     # --- nose / midface / mouth ---
-    "nostril_width":   dict(p=0.40, sigma=0.080, mode="pos"),     # 콧볼 확대 (v8.4: p0.70→0.40, σ0.120→0.080)
-    "nose_length":     dict(p=0.45, sigma=0.055, mode="pos", tail="heavy"),  # 코 길어짐 (v8.4: p0.60→0.45)
+    "nostril_width":   dict(p=0.40, sigma=0.10, mode="pos"),     # 콧볼 확대 (v8.4: p0.70→0.40, σ0.120→0.080)
+    "nose_length":     dict(p=0.4, sigma=0.035, mode="pos", tail="heavy"),  # 코 길어짐 (v8.4: p0.60→0.45)
     "nose_tip_width":  dict(p=0.25, sigma=0.090, mode="pos"),     # 코끝 넓어짐 (v8.4: p0.30→0.25, σ0.140→0.090)
     "nose_bridge_width": dict(p=0.25, sigma=0.035, mode="pos"),   # 콧대 넓어짐 (v8.4: p0.32→0.25, σ0.050→0.035)
-    "nose_vertical":   dict(p=0.30, sigma=0.028, mode="pos"),     # 코 전체 하강
-    "nose_deviate":    dict(p=0.30, sigma=0.075, mode="pos", tail="heavy"),  # 콧대 휨/C커브 (v8.4: p0.65→0.30; σ/cap 0.06 유지)
+    "nose_vertical":   dict(p=0.30, sigma=0.033, mode="pos"),     # 코 전체 하강
+    "nose_deviate":    dict(p=0.30, sigma=0.05, mode="pos", tail="heavy"),  # 콧대 휨/C커브 (v8.4: p0.65→0.30; σ/cap 0.06 유지)
     "nose_axis_tilt":  dict(p=0.55, sigma=0.045, mode="pos"),     # 콧대 축 기울기
-    "nose_ala_asym":   dict(p=0.55, sigma=0.040, mode="pos"),     # 한쪽 콧볼 더 크거나 높음
-    "midface_length":  dict(p=0.30, sigma=0.030, mode="pos"),     # 중안부 길어짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
+    "nose_ala_asym":   dict(p=0.2, sigma=0.040, mode="pos"),     # 한쪽 콧볼 더 크거나 높음
+    "midface_length":  dict(p=0.30, sigma=0.023, mode="pos"),     # 중안부 길어짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
     "philtrum_length": dict(p=0.35, sigma=0.048, mode="pos"),     # 인중 길어짐 (v8.4: p0.60→0.35, heavy 제거)
     "mouth_width":     dict(p=0.28, sigma=0.100, mode="neg"),     # 입 좁아짐
     "lips_thin":       dict(p=0.22, sigma=0.160, mode="pos"),     # 입술 전체 얇아짐
     "upper_lip_thin":  dict(p=0.28, sigma=0.150, mode="pos"),     # 윗입술만
     "lower_lip_thin":  dict(p=0.26, sigma=0.150, mode="pos"),     # 아랫입술만
-    "mouth_corner_droop": dict(p=0.40, sigma=0.020, mode="pos"),  # 입꼬리 처짐 (fw)
-    "mouth_corner_asym":  dict(p=0.60, sigma=0.028, mode="signed"),  # 한쪽 입꼬리 위/아래 (update9)
-    "mouth_tilt":      dict(p=0.55, sigma=0.028, mode="signed"),  # 입술선 전체 기울기
-    "mouth_shift":     dict(p=0.50, sigma=0.022, mode="signed"),  # 입 전체 횡이동
-    "upper_lip_asym":  dict(p=0.50, sigma=0.022, mode="pos"),     # 윗입술 한쪽만
+    "mouth_corner_droop": dict(p=0.40, sigma=0.040, mode="pos"),  # 입꼬리 처짐 (fw)
+    "mouth_corner_asym":  dict(p=0.2, sigma=0.04, mode="signed"),  # 한쪽 입꼬리 위/아래 (update9)
+    "mouth_tilt":      dict(p=0.55, sigma=0.05, mode="signed"),  # 입술선 전체 기울기
+    "mouth_shift":     dict(p=0.50, sigma=0.05, mode="signed"),  # 입 전체 횡이동
+    "upper_lip_asym":  dict(p=0.50, sigma=0.05, mode="pos"),     # 윗입술 한쪽만
     "mouth_vertical":  dict(p=0.45, sigma=0.018, mode="pos"),     # 입 위치 하강
     # --- jaw / chin / cheeks / forehead ---
-    "jaw_width":       dict(p=0.70, sigma=0.038, mode="bimodal"), # 너무 넓거나 너무 좁음 (둘 다 못생김)
-    "chin_length":     dict(p=0.30, sigma=0.0385, mode="pos"),    # 턱이 커/길어짐 (v8.4: p0.45→0.30, σ0.055→0.0385 (×0.7), heavy 제거)
-    "chin_tip_length": dict(p=0.30, sigma=0.035, mode="pos"),     # 턱끝만 길어짐 (v8.4: p0.50→0.30, σ0.050→0.035 (×0.7), heavy 제거)
-    "chin_protrusion": dict(p=0.50, sigma=0.045, mode="pos", tail="heavy"),  # 주걱턱 (2D: 턱끝 길고 볼록, 턱입술고랑 하강)
+    "jaw_width":       dict(p=0.50, sigma=0.038, mode="bimodal"), # 너무 넓거나 너무 좁음 (둘 다 못생김)
+    "chin_length":     dict(p=0.40, sigma=0.1, mode="pos"),    # 턱이 커/길어짐 (v8.4: p0.45→0.30, σ0.055→0.0385 (×0.7), heavy 제거)
+    "chin_tip_length": dict(p=0.40, sigma=0.1, mode="pos"),     # 턱끝만 길어짐 (v8.4: p0.50→0.30, σ0.050→0.035 (×0.7), heavy 제거)
+    "chin_protrusion": dict(p=0.50, sigma=0.1, mode="pos", tail="heavy"),  # 주걱턱 (2D: 턱끝 길고 볼록, 턱입술고랑 하강)
     "chin_width":      dict(p=0.40, sigma=0.030, mode="pos"),     # 턱 가로가 커짐
-    "gonial_angle":    dict(p=0.28, sigma=0.024, mode="pos"),     # 각진 턱 (gonion 아래·바깥)
+    "gonial_angle":    dict(p=0.35, sigma=0.05, mode="pos"),     # 각진 턱 (gonion 아래·바깥)
     # update12: flatten a V-jaw into a straighter / boxier jawline (weak chin + wide side jaw).
     # independent_p: even under sample_all, only this fraction of samples get it
     # (avoids teaching "every wide jaw should be V-lined").
-    "flat_jawline":    dict(p=0.28, sigma=0.080, mode="pos", independent_p=True),
-    "cheek_width":     dict(p=0.30, sigma=0.028, mode="bias_pos", narrow_frac=0.12),  # update12b: widen or narrow
+    "flat_jawline":    dict(p=0.33, sigma=0.1, mode="pos", independent_p=True),
+    "cheek_width":     dict(p=0.40, sigma=0.028, mode="bias_pos", narrow_frac=0.12),  # update12b: widen or narrow
     "cheek_drop":      dict(p=0.28, sigma=0.024, mode="pos"),     # 광대 하강
-    "cheekbone_pointed": dict(p=0.35, sigma=0.022, mode="pos"),   # 뾰족/각진 광대
-    "cheekbone_protrusion": dict(p=0.35, sigma=0.026, mode="pos"),# 돌출 광대 (더 넓은 측면 볼륨)
-    "cheekbone_prominence": dict(p=0.0, sigma=0.026, mode="pos"), # legacy alias → protrusion
+    "cheekbone_pointed": dict(p=0.35, sigma=0.04, mode="pos"),   # 뾰족/각진 광대
+    "cheekbone_protrusion": dict(p=0.35, sigma=0.04, mode="pos"),# 돌출 광대 (더 넓은 측면 볼륨)
+    "cheekbone_prominence": dict(p=0.0, sigma=0.04, mode="pos"), # legacy alias → protrusion
     "cheek_puff":      dict(p=0.50, sigma=0.034, mode="pos"),     # 볼살
-    "lower_face_scale": dict(p=0.30, sigma=0.030, mode="pos"),    # 하안부 비율 커짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
-    "double_chin":     dict(p=0.40, sigma=0.034, mode="pos", tail="heavy"),  # 대부분 보통, 일부는 심한 이중턱
-    "face_asymmetry":  dict(p=0.40, sigma=0.018, mode="pos"),     # 한쪽 얼굴 살짝
+    "lower_face_scale": dict(p=0.30, sigma=0.050, mode="pos"),    # 하안부 비율 커짐 (v8.4: p0.55→0.30, σ0.048→0.030, heavy 제거)
+    "double_chin":     dict(p=0.40, sigma=0.05, mode="pos", tail="heavy"),  # 대부분 보통, 일부는 심한 이중턱
+    "face_asymmetry":  dict(p=0.20, sigma=0.018, mode="pos"),     # 한쪽 얼굴 살짝
     "brow_height_asym": dict(p=0.55, sigma=0.022, mode="signed"), # 한쪽 눈썹 높이
     "chin_shift":      dict(p=0.55, sigma=0.018, mode="signed"), # 턱/턱선 가벼운 횡이동
     "forehead_height": dict(p=0.50, sigma=0.065, mode="pos", tail="heavy", profile="shift"),  # update12: taller forehead more often/stronger so the model shrinks a large forehead
@@ -366,6 +366,28 @@ MALE_SPEC_OVERRIDES = {
     
 }
 
+# u14 female-only overrides (Sky t264u/t265u). Recursive inference kept shrinking jaw / chin /
+# nose past the pretty point because these female axes were one-sided (bigger = uglier only), so
+# the model never saw "too small -> grow back". Now ~30% of the draws on each axis go the other
+# way at 0.7x the max of the ugly side (the ugly side's amount/max is unchanged; it is only drawn
+# 70% of the time). face_width / cheek_width are already two-sided (bias_pos); only their narrow
+# share rises 12% -> 30%. double_chin and flat_jawline stay one-sided. Applied ONLY in the female
+# branch of spec_for_gender, so DEFAULT_SPEC ("all") and MALE (MALE_SPEC_OVERRIDES) are untouched.
+# nostril_width is locked to "pos" by UPDATE3_LOCKS (and force_ala_widen); lock_exempt lets the
+# reverse draw through, and sample_params turns off force_ala_widen for a reversed nostril_width.
+FEMALE_U14_OVERRIDES = {
+    "chin_width":        dict(reverse_frac=0.4, reverse_scale=1.0),
+    "chin_length":       dict(reverse_frac=0.4, reverse_scale=1.0),
+    "chin_tip_length":   dict(reverse_frac=0.4, reverse_scale=1.0),
+    "lower_face_scale":  dict(reverse_frac=0.4, reverse_scale=1.0),
+    "nostril_width":     dict(reverse_frac=0.4, reverse_scale=1.0, lock_exempt=True),
+    "nose_tip_width":    dict(reverse_frac=0.4, reverse_scale=1.0),
+    "nose_bridge_width": dict(reverse_frac=0.4, reverse_scale=1.0),
+    "nose_length":       dict(reverse_frac=0.40, reverse_scale=1.0),
+    "face_width":        dict(narrow_frac=0.40),   # was 0.12 (88/12 widen/narrow) -> 70/30
+    "cheek_width":       dict(narrow_frac=0.40),   # was 0.12
+}
+
 # v8.4m3 male-only NEW axes (Sky t236u). Not in DEFAULT_SPEC, so female / "all" specs and their
 # rng streams are untouched. Appended at the end of the male spec by spec_for_gender("male").
 MALE_EXTRA_AXES = {
@@ -403,6 +425,10 @@ def spec_for_gender(gender="all", base=None):
             spec["chin_length"].update(mode="pos")
         if "chin_width" in spec:
             spec["chin_width"].update(mode="pos", p=0.42, sigma=0.030)
+        # u14: female two-sided chin / lower face / nose, more narrow face_width / cheek_width
+        for k, upd in FEMALE_U14_OVERRIDES.items():
+            if k in spec:
+                spec[k].update(upd)
     elif g == "male":
         # v8.4m: male = separate model. The model learns the INVERSE of every warp, so any
         # warp that makes a man look more masculine/attractive here would teach the model to
@@ -844,7 +870,9 @@ def sample_params(rng, spec=None, severity=1.0, p_scale=1.0, clip=2.0,
         P["forehead_profile"] = str(fh_prof)
     # update3 default: widen alae whenever the (possibly forced) mode is pos
     ala_mode = force_sign.get("nostril_width") or (spec.get("nostril_width") or {}).get("mode")
-    P["force_ala_widen"] = bool(ala_mode == "pos")
+    # u14: a reversed (narrowed) nostril_width must not be flipped back to widening by abs() /
+    # _enforce_alae_non_narrowing. Only possible when the axis is lock_exempt (female u14).
+    P["force_ala_widen"] = bool(ala_mode == "pos") and "nostril_width" not in (P.get("reversed") or [])
     P["force_sign"] = {k: force_sign[k] for k in force_sign}
     P["sample_all"] = bool(sample_all)
     P["morph_scale"] = float(morph_scale)

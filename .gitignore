@@ -4,7 +4,7 @@ dataset_*/
 
 # Raw image data (large)
 infer_input*/
-infer_output*/
+infer_*/
 test_output/
 preview/
 # Training outputs

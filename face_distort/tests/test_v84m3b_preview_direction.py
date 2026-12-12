@@ -66,7 +66,11 @@ def test_eye_lock_exempt_quirk_fixed():
         assert PV.direction_amt(f, k, "default") < 0 and PV.direction_amt(f, k, "reverse") == 0.0
     for g in ("male", "female"):
         sp = _spec(g)
-        assert PV.direction_amt(sp, "nostril_width", "reverse") == 0.0    # wider-only lock
+        if g == "male":
+            assert PV.direction_amt(sp, "nostril_width", "reverse") == 0.0    # wider-only lock
+        else:   # u14 female: lock_exempt, reverse side = -0.7 x widen max
+            dv, rv = PV.direction_amt(sp, "nostril_width", "default"), PV.direction_amt(sp, "nostril_width", "reverse")
+            assert rv < 0 < dv and abs(rv + 0.7 * dv) < 2e-5, (dv, rv)
         assert PV.direction_amt(sp, "eye_asym_scale", "reverse") == 0.0
         fw_lo, fw_hi = D.face_width_sample_limits(sp)
         assert PV.direction_amt(sp, "face_width", "default") == fw_hi
@@ -99,7 +103,7 @@ def test_direction_params_interactions():
     f = _spec("female")
     FR = PV.direction_params(f, PV.all_axes_list(f, 1.0), "reverse", rng, "female")
     assert FR["face_aspect_mode"] == "wide_short" and FR["face_length"] < 0
-    assert "jaw_rounding" not in FR and "forehead_profile" not in FR
+    assert "jaw_rounding" not in FR and FR.get("forehead_profile") == "shift"   # Sky 2026-12-08: female shift profile
     # left/right sides are random per image
     sides = {PV.direction_params(m, axes, "default", np.random.default_rng(i), "male")["eye_asym_side"]
              for i in range(20)}

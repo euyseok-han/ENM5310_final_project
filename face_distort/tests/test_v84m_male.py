@@ -37,6 +37,8 @@ def test_female_spec_unchanged():
     want = {k: dict(v) for k, v in base.items()}
     for k, u in _FEMALE_V84Y.items():
         want[k].update(u)
+    for k, u in D.FEMALE_U14_OVERRIDES.items():   # u14: female two-sided chin / nose / width
+        want[k].update(u)
     assert D.spec_for_gender("female", base) == want
     sp = pipeline_spec("female", flatjaw_prob=0.28)
     assert sp["flat_jawline"]["p"] == 0.28 and "gender_locked" not in sp["flat_jawline"]
@@ -63,13 +65,20 @@ def test_male_spec_values():
     # everything not listed in MALE_SPEC_OVERRIDES is the shared female-tuned spec
     shared = (set(sp) - set(D.MALE_SPEC_OVERRIDES) - set(D.MALE_EXTRA_AXES)
               - {"brow_eye_gap", "chin_length", "chin_width"})
+    allsp = pipeline_spec("all")
     for k in shared:
-        assert sp[k] == fem[k], k
+        if k in D.FEMALE_U14_OVERRIDES:   # u14 female-only change: male keeps the pre-u14 (shared) value
+            assert sp[k] == allsp[k], k
+        else:
+            assert sp[k] == fem[k], k
     for k in ("nostril_width", "nose_tip_width", "nose_bridge_width", "nose_deviate", "nose_length",
               "midface_length", "cheek_puff", "double_chin", "eye_asym_scale"):
         assert k in shared, k
     # v8.4m3: forehead_height keeps the female p / sigma / tail; only the profile differs
-    assert {k: v for k, v in sp["forehead_height"].items() if k != "profile"} == fem["forehead_height"]
+    # Sky 2026-12-08 hand edit: female forehead_height p0.50/σ0.065 (profile shift); male keeps σ0.078
+    assert {k: v for k, v in sp["forehead_height"].items() if k not in ("profile", "sigma")} == \
+        {k: v for k, v in fem["forehead_height"].items() if k not in ("profile", "sigma")}
+    assert sp["forehead_height"]["sigma"] == 0.078
 
 
 def test_male_samples_directions_and_rates():
@@ -114,7 +123,8 @@ def test_female_samples_unchanged():
     for i in range(300):
         P = draw(fem, i, seed=31, gender="female")
         assert float(P["eye_width"]) <= 0.0 and float(P["eye_opening"]) <= 0.0
-        assert P["force_sign"] == dict(D.UPDATE3_LOCKS)
+        # u14: female nostril_width is lock_exempt (two-sided), every other update3 lock stays
+        assert P["force_sign"] == {k: v for k, v in D.UPDATE3_LOCKS.items() if k != "nostril_width"}
 
 
 def test_male_field_narrows_jaw_and_shortens_chin():
@@ -168,7 +178,7 @@ def test_male_natural_fields_realistic():
 
 
 def test_version():
-    assert D.DATASET_VERSION == "v8.4m3"
+    assert D.DATASET_VERSION == "v8.4m3u14"
 
 
 if __name__ == "__main__":
