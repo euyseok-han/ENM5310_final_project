@@ -1,0 +1,51 @@
+eval_testset  split=test  rows=6249  identities=297  size=256  LPIPS=unavailable (ModuleNotFoundError)
+data: ['dataset\\dataset_female_3k_v3']
+ckpt v3_ft14: runs\flow_female_v3_ft14\best.pt   leak: 0 of 297 test identities are in v3_ft14's train split (clean)
+baseline 'identity' = output is the distorted input (flow 0). lower is better for epe/epe_move/nme/l1/lpips, higher for psnr/ssim. d = model - baseline. win = share of rows where the model beats the baseline (psnr).
+
+[all]  n=6249
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.557    1.293   0.0056   32.620   0.9168   0.0136      n/a                         
+v3_ft14@1             0.445    0.929   0.0043   32.970   0.9379   0.0118      n/a   +0.350   -0.112   0.59
+
+[kind=distort]  n=1485
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.115    1.888   0.0112   28.134   0.8460   0.0229      n/a                         
+v3_ft14@1             0.724    1.168   0.0067   30.096   0.8987   0.0166      n/a   +1.961   -0.391   0.77
+
+[kind=identity]  n=309
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.417   0.9897   0.0035      n/a                         
+v3_ft14@1             0.162      n/a   0.0019   36.764   0.9776   0.0064      n/a   -2.653   +0.162   0.16
+
+[kind=path]  n=4455
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.409    1.051   0.0041   33.644   0.9354   0.0113      n/a                         
+v3_ft14@1             0.371    0.832   0.0037   33.665   0.9482   0.0106      n/a   +0.021   -0.038   0.56
+
+[pose=frontal]  n=6249
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.557    1.293   0.0056   32.620   0.9168   0.0136      n/a                         
+v3_ft14@1             0.445    0.929   0.0043   32.970   0.9379   0.0118      n/a   +0.350   -0.112   0.59
+
+[tier=almost]  n=1104
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.236    0.855   0.0024   36.262   0.9646   0.0076      n/a                         
+v3_ft14@1             0.281    0.774   0.0030   35.093   0.9637   0.0086      n/a   -1.169   +0.045   0.41
+
+[tier=identity]  n=309
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.417   0.9897   0.0035      n/a                         
+v3_ft14@1             0.162      n/a   0.0019   36.764   0.9776   0.0064      n/a   -2.653   +0.162   0.16
+
+[tier=slight]  n=3244
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.569    1.241   0.0057   32.071   0.9133   0.0141      n/a                         
+v3_ft14@1             0.448    0.896   0.0044   32.791   0.9369   0.0119      n/a   +0.720   -0.121   0.64
+
+[tier=strong]  n=1592
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.862    1.594   0.0087   29.894   0.8766   0.0189      n/a                         
+v3_ft14@1             0.607    1.064   0.0057   31.127   0.9142   0.0148      n/a   +1.232   -0.256   0.71
+
+best strength for v3_ft14 on this test set: 1 (by epe). Note: the test set has the training distortion distribution; real photos often need more.

@@ -11,8 +11,7 @@ from fdlib import western_pop as W
 
 def make_spec():
     spec = D.spec_for_gender("female", D.spec_for_preset("natural", D.DEFAULT_SPEC))
-    spec = D.apply_flatjaw_overrides(spec, prob=0.28, strength=1.0)
-    spec = D.apply_wh_overrides(spec, forehead_scale=1.0, width_scale=1.0)
+    
     for k, m in D.UPDATE3_LOCKS.items():
         spec[k] = dict(spec[k], mode=m)
     return spec

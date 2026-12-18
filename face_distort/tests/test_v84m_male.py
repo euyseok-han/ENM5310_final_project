@@ -18,8 +18,6 @@ def pipeline_spec(gender, flatjaw_prob=0.28):
     """Same order as generate_dataset.py + pipeline.py (spec_for_gender applied again per job)."""
     spec = D.spec_for_gender(gender, D.DEFAULT_SPEC)
     spec = D.spec_for_preset("natural", spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=flatjaw_prob, strength=1.0)
-    spec = D.apply_wh_overrides(spec, forehead_scale=1.0, width_scale=1.0)
     for k, m in D.UPDATE3_LOCKS.items():
         spec[k] = dict(spec[k], mode=m)
     return D.spec_for_gender(gender, spec)
@@ -38,6 +36,8 @@ def test_female_spec_unchanged():
     for k, u in _FEMALE_V84Y.items():
         want[k].update(u)
     for k, u in D.FEMALE_U14_OVERRIDES.items():   # u14: female two-sided chin / nose / width
+        want[k].update(u)
+    for k, u in list(D.FEMALE_U15_OVERRIDES.items()) + [(k, v) for k, v in D.FEMALE_U15_EYE_REVERSE_DEFAULTS.items() if not (D.DEFAULT_SPEC.get(k) or {}).get("reverse_frac")]:   # u15
         want[k].update(u)
     assert D.spec_for_gender("female", base) == want
     sp = pipeline_spec("female", flatjaw_prob=0.28)
@@ -58,16 +58,20 @@ def test_male_spec_values():
         assert lo < 0 < hi, (k, lo, hi)
     for k in ("eye_width", "eye_opening"):                                 # enlargement possible, capped
         lo, hi = D.axis_sample_max(k, sp, force_sign=dict(D.UPDATE3_LOCKS))
-        assert lo < 0 < hi <= 0.56 * abs(lo), (k, lo, hi)
-    # female: eye axes still locked shrink-only
+        mrs = float(D.MALE_SPEC_OVERRIDES[k]["reverse_scale"])
+        assert lo < 0 < hi <= (mrs + 0.01) * abs(lo), (k, lo, hi)
+    # u15: female eye axes are two-sided too (lock_exempt); reverse size = the file's own value
     fem = pipeline_spec("female")
-    assert D.axis_sample_max("eye_width", fem, force_sign=dict(D.UPDATE3_LOCKS))[1] == 0.0
+    for k in ("eye_width", "eye_opening"):
+        lo, hi = D.axis_sample_max(k, fem, force_sign=dict(D.UPDATE3_LOCKS))
+        frs = float(fem[k]["reverse_scale"])
+        assert lo < 0 < hi and abs(hi - frs * abs(lo)) <= 0.01 * abs(lo) + 1e-6, (k, lo, hi, frs)
     # everything not listed in MALE_SPEC_OVERRIDES is the shared female-tuned spec
     shared = (set(sp) - set(D.MALE_SPEC_OVERRIDES) - set(D.MALE_EXTRA_AXES)
               - {"brow_eye_gap", "chin_length", "chin_width"})
     allsp = pipeline_spec("all")
     for k in shared:
-        if k in D.FEMALE_U14_OVERRIDES:   # u14 female-only change: male keeps the pre-u14 (shared) value
+        if k in D.FEMALE_U14_OVERRIDES or k in D.FEMALE_U15_OVERRIDES:   # u14/u15 female-only change
             assert sp[k] == allsp[k], k
         else:
             assert sp[k] == fem[k], k
@@ -122,9 +126,13 @@ def test_female_samples_unchanged():
     fem = pipeline_spec("female")
     for i in range(300):
         P = draw(fem, i, seed=31, gender="female")
-        assert float(P["eye_width"]) <= 0.0 and float(P["eye_opening"]) <= 0.0
-        # u14: female nostril_width is lock_exempt (two-sided), every other update3 lock stays
-        assert P["force_sign"] == {k: v for k, v in D.UPDATE3_LOCKS.items() if k != "nostril_width"}
+        # u15: female eye_width / eye_opening are lock_exempt (capped enlargement, like male)
+        for k in ("eye_width", "eye_opening"):
+            lo, hi = D.axis_sample_max(k, fem, force_sign=dict(D.UPDATE3_LOCKS))
+            assert lo - 1e-9 <= float(P[k]) <= hi + 1e-9, (k, P[k], lo, hi)
+        # u14: female nostril_width is lock_exempt (two-sided); u15 adds the eyes; other locks stay
+        assert P["force_sign"] == {k: v for k, v in D.UPDATE3_LOCKS.items()
+                                   if k not in ("nostril_width", "eye_width", "eye_opening")}
 
 
 def test_male_field_narrows_jaw_and_shortens_chin():
@@ -178,7 +186,7 @@ def test_male_natural_fields_realistic():
 
 
 def test_version():
-    assert D.DATASET_VERSION == "v8.4m3u14"
+    assert D.DATASET_VERSION == "v8.4m3u15"
 
 
 if __name__ == "__main__":

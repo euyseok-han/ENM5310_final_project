@@ -1,15 +1,15 @@
-"""3D-aware (yaw) support for the distortion pipeline (update10).
+"""3D-aware (yaw) support for the distortion pipeline.
 
 Idea: MediaPipe gives 478 landmarks with z (same pixel scale as x, more negative =
 closer to the camera). We find the face's 3D symmetry plane, rotate the mesh about
-the vertical axis so the face is frontal ("canonical"), run the unchanged update9
+the vertical axis so the face is frontal ("canonical"), run the normal 2D
 2D field there (all axes, grouped realism clip, tiers ...), and map that field back
 to the image by a dense pull-back through a z-buffered depth map:
 
     q (image px) --depth--> 3D point --R--> canonical (x, y) --sample--> (dx, dy)
     image displacement = (R^T [dx, dy, 0])[:2] * visibility(q)
 
-At yaw = 0, R = I and visibility = 1, so the field equals the update9 field exactly.
+At yaw = 0, R = I and visibility = 1, so the field equals the 2D field exactly.
 Visibility damps far-side surface that turns away from the camera (foreshortening /
 occlusion) by the ratio of camera-facing cosines, image vs canonical.
 """
@@ -222,7 +222,7 @@ def _smooth01(t):
 
 
 def far_side_factor(pts3, frame, size, G):
-    """v8.4y: horizontal-displacement factor (G,G) float32 in [FAR_R_MIN, 1] for the far
+    """Horizontal-displacement factor (G,G) float32 in [FAR_R_MIN, 1] for the far
     (receding) half of a yawed face, plus info dict.
 
     The canonical field is rotated back with dx_img = dx_can * cos(yaw) on BOTH halves, but the
@@ -280,10 +280,10 @@ def far_side_factor(pts3, frame, size, G):
     return fac.astype(np.float32), info
 
 
-def pullback_field(d_canon, frame, dn, size, damp=True, far_mode="v84", pts3=None):
+def pullback_field(d_canon, frame, dn, size, damp=True, far_mode="uniform", pts3=None):
     """Map a canonical-frame field (G,G,2) to the image grid. See module docstring.
-    far_mode 'v84': update10 behaviour. 'foreshorten' (v8.4y): the image-x component on the far
-    half is additionally scaled by far_side_factor(); identical to 'v84' at yaw 0."""
+    far_mode 'uniform': same push on both halves. 'foreshorten': the image-x component on the far
+    half is additionally scaled by far_side_factor(); identical to 'uniform' at yaw 0."""
     G = d_canon.shape[0]
     h = size / G
     gx = (np.arange(G) + 0.5) * h - 0.5

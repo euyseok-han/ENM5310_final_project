@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Merge two or more face_distort datasets into one folder of pointers (no image copy).
 
-  python merge_datasets.py --data dataset/dataset_female_3k_u9 dataset/dataset_female_yaw_u10 \\
+  python merge_datasets.py --data dataset/dataset_female dataset/dataset_female_yaw \\
       --out dataset/dataset_female_front_yaw
 
 Writes <out>/manifest.csv with x/y/meta/flow paths relative to <out> (or absolute

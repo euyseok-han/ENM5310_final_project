@@ -1,7 +1,7 @@
 # Generated datasets
 dataset/
 dataset_*/
-
+*_back/
 # Raw image data (large)
 infer_input*/
 infer_*/
@@ -12,7 +12,8 @@ runs/
 *.pt
 *.pth
 *.ckpt
-
+survey_*/
+tables*/
 # Python / env
 .venv/
 venv/

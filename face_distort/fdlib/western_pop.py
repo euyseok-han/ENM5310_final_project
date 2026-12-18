@@ -1,6 +1,6 @@
 """Western (European / North-American White) general-population facial ranges.
 
-Used as the sampling envelope for the update12 *region_morph* base layer.
+Used as the sampling envelope for the *region_morph* base layer.
 Sources (adult White / Caucasian females unless noted):
 
   Farkas LG (1994). Anthropometry of the Head and Face, 2nd ed. Raven Press.
@@ -13,8 +13,7 @@ Sources (adult White / Caucasian females unless noted):
 Celebrity / CelebA-HQ faces are a *selected* attractive subset: CVs for width
 traits (cheek, jaw, forehead width) in our CelebA-ordinary prior are often
 ~0.4–0.7× these population CVs. We therefore sample toward the population
-envelope, not the celebrity envelope. Asian norms are intentionally not used
-(Sky: Western only for this pass).
+envelope, not the celebrity envelope. Asian norms are intentionally not used.
 
 The morph layer is a *moderate addition* (default scale 0.24 of one pop SD
 per independent trait, occupancy 0.35). Named axes still do the main work.
@@ -28,8 +27,8 @@ import numpy as np
 # Population CVs (SD/mean) or absolute SDs in degrees, White female.
 # "cv" is applied to the *current GT value* to get a displacement SD.
 # "sd_deg" is used for angles.
-# "mult" (v8.4, optional, default 1.0) scales that trait's morph contribution:
-# nose_w / midface / chin_len are halved (Sky: nose width + mid/lower-face length too strong).
+# "mult" (optional, default 1.0) scales that trait's morph contribution:
+# nose_w / midface / chin_len are halved (nose width + mid/lower-face length are otherwise too strong).
 # "ugly" is the less-attractive sign in our 2D convention when one exists
 # (pos = our usual ugly direction for that trait's apply function).
 POP_TRAITS = {
@@ -51,7 +50,7 @@ POP_TRAITS = {
     "gonial":      dict(sd_deg=6.5, kind="deg", src="cephalometric gonial ~124±6–8° (Western adults)"),
 }
 
-# Conservative defaults (Sky: don't let this layer dominate).
+# Conservative defaults (this layer must not dominate).
 DEFAULT_MORPH_SCALE = 0.24      # of one pop SD per trait (conservative; named axes dominate)
 DEFAULT_MORPH_P = 0.35          # independent occupancy per trait
 DEFAULT_MORPH_CLIP = 1.8        # max |z| in pop-SD units

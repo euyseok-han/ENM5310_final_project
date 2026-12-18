@@ -4,10 +4,19 @@
   python train/train.py --data dataset/ --out runs/exp1
   python train/train.py --config train/config.yaml --size 256 --batch 8 --device auto
 """
+import os
+
+# Cap BLAS/OpenMP threads before numpy/torch load. Without this, every Windows
+# DataLoader worker (spawn) starts one OpenBLAS thread pool per CPU core with its
+# own buffers, which exhausts the commit limit with 8 workers
+# ("OpenBLAS error: Memory allocation still failed"). Workers inherit os.environ.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 import argparse
 import json
 import math
-import os
 import random
 import sys
 import time

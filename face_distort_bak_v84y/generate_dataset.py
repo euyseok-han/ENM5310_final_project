@@ -423,8 +423,6 @@ def main():
     gender_for_prior = a.gender if a.gender in ("male", "female") else (
         next(iter(stamped)) if len(stamped) == 1 else "all")
     spec = D.spec_for_preset(a.severity, spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=a.flatjaw_prob, strength=a.flatjaw_strength)
-    spec = D.apply_wh_overrides(spec, forehead_scale=a.forehead_scale, width_scale=a.width_scale)
     fj = spec.get("flat_jawline") or {}
     print(f"flat_jawline: p={fj.get('p')} sigma={fj.get('sigma')} "
           f"cap={D.FLAT_JAW_AMT_MAX} (Bernoulli even under natural)")

@@ -364,8 +364,7 @@ def main():
     spec = D.spec_for_preset(args.severity, D.DEFAULT_SPEC)
     if args.gender in ("male", "female"):
         spec = D.spec_for_gender(args.gender, spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=args.flatjaw_prob, strength=args.flatjaw_strength)
-    spec = D.apply_wh_overrides(spec, forehead_scale=args.forehead_scale, width_scale=args.width_scale)
+    
 
     size = args.size
     cfg = dict(size=size, supersample=2, grid=size // 2, eye_dist=0.25, eye_y=0.40,

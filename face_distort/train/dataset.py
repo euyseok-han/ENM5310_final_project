@@ -1,6 +1,6 @@
 """Dataset over a face_distort generator output folder (manifest.csv).
 
-`root` may be a single path or a list of dataset dirs (update11). Paths in the
+`root` may be a single path or a list of dataset dirs. Paths in the
 manifest are resolved against that dataset's root, and may also be absolute or
 `../`-relative (as written by merge_datasets.py).
 """
@@ -347,6 +347,15 @@ def _jitter_pair(x, y, strength):
     return go(x), go(y)
 
 
+def _worker_init(_wid):
+    """Keep each DataLoader worker single-threaded (cv2 / torch / BLAS)."""
+    try:
+        cv2.setNumThreads(0)
+    except Exception:
+        pass
+    torch.set_num_threads(1)
+
+
 def make_loader(root, split, size=256, batch=8, workers=None, shuffle=None,
                 data_weights=None, **kw):
     ds = FacePairDataset(root, split=split, size=size, **kw)
@@ -360,4 +369,5 @@ def make_loader(root, split, size=256, batch=8, workers=None, shuffle=None,
         shuffle = False
     return DataLoader(ds, batch_size=batch, shuffle=shuffle, sampler=sampler,
                       num_workers=workers, pin_memory=False, drop_last=False,
-                      persistent_workers=(workers > 0))
+                      persistent_workers=(workers > 0),
+                      worker_init_fn=_worker_init if workers > 0 else None)

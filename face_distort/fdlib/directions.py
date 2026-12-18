@@ -4,8 +4,8 @@ A direction prior JSON records, per gender and per distortion, Cohen's d of the
 matching shape feature (ordinary minus attractive) and the resulting sampling
 mode: pos / neg / signed. |d| below `d_threshold` (default 0.1) is two-sided.
 
-Hand-coded signs in DEFAULT_SPEC are a fallback only, used when the JSON is
-absent (a warning is printed once).
+The dataset generator takes distortion directions from DEFAULT_SPEC; the JSON is
+used for analysis (estimate_ordinary_dev.py) and for the realism-clip feature stats.
 """
 from __future__ import annotations
 
@@ -80,7 +80,6 @@ NO_FEATURE_PARAMS = (
     "face_asymmetry", "face_lf_warp", "ordinary_dev",
 )
 
-_WARNED_MISSING = set()
 
 
 def shape_features(g):
@@ -284,30 +283,6 @@ def _format_comp(comp, applied_modes=None):
     return "\n".join(lines)
 
 
-def parse_force_sign(items):
-    """Parse ['nostril_width=+', 'eye_size=-'] -> {'nostril_width':'pos', 'eye_size':'neg'}."""
-    alias = {
-        "+": "pos", "pos": "pos", "plus": "pos", "wider": "pos", "positive": "pos",
-        "-": "neg", "neg": "neg", "minus": "neg", "negative": "neg",
-        "signed": "signed", "+-": "signed", "pm": "signed", "both": "signed",
-    }
-    out = {}
-    for tok in items or []:
-        tok = str(tok).strip()
-        if not tok:
-            continue
-        if "=" not in tok:
-            raise ValueError(
-                f"bad --force-sign token {tok!r}; expected name=+ or name=- or name=signed"
-            )
-        k, v = tok.split("=", 1)
-        k, v = k.strip(), v.strip().lower()
-        if v not in alias:
-            raise ValueError(f"bad --force-sign value {v!r} for {k}")
-        out[k] = alias[v]
-    return out
-
-
 def default_prior_path(gender="all"):
     g = gender if gender in ("male", "female") else "all"
     return Path(__file__).with_name(f"direction_prior_{g}.json")
@@ -338,41 +313,3 @@ def load_direction_prior(gender="all", path=None):
             rec["_path"] = str(p)
             return rec
     return None
-
-
-def warn_missing_prior(gender="all"):
-    key = gender or "all"
-    if key in _WARNED_MISSING:
-        return
-    _WARNED_MISSING.add(key)
-    print(
-        f"warning: no direction prior JSON for gender={key} "
-        f"(looked for {default_prior_path(key)}). "
-        f"Falling back to hand-coded signs in DEFAULT_SPEC / spec_for_gender. "
-        f"Run estimate_ordinary_dev.py to compute data-driven directions."
-    )
-
-
-def apply_direction_prior(spec, gender="all", force_sign=None, prior=None, prior_path=None,
-                          warn=True):
-    """Return a copy of spec with modes from the direction prior, then force_sign.
-
-    If no prior is found, hand-coded modes are kept and a warning is printed once.
-    """
-    out = {k: dict(v) for k, v in spec.items()}
-    rec = prior if prior is not None else load_direction_prior(gender, prior_path)
-    used = None
-    if rec:
-        modes = rec.get("modes") or {}
-        for k, mode in modes.items():
-            if k in out and mode in ("pos", "neg", "signed"):
-                out[k]["mode"] = mode
-        used = rec.get("_path") or "in-memory"
-    elif warn:
-        warn_missing_prior(gender)
-    force_sign = force_sign or {}
-    for k, mode in force_sign.items():
-        if k in out and mode in ("pos", "neg", "signed"):
-            out[k]["mode"] = mode
-            out[k]["forced"] = True
-    return out, used

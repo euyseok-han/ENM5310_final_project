@@ -108,15 +108,15 @@ def load_and_align(path, cfg, mesh=None):
 
 
 def pull_back(d_c, al, dn, cfg, mode="foreshorten"):
-    """Canonical field -> image field. mode 'v84' = update10 behaviour (visibility damping only);
-    'foreshorten' = v8.4y: additionally scale the horizontal component on the far side."""
+    """Canonical field -> image field. mode 'uniform' = visibility damping only;
+    'foreshorten' = additionally scale the horizontal component on the far side."""
     size = cfg["size"]
     return P3.pullback_field(d_c, al["frame"], dn, size, damp=not cfg.get("no_far_damp"),
                              far_mode=mode, pts3=al["pts3_y"])
 
 
 def build_field_3d(al, P, cfg):
-    """update10: canonicalise (undo yaw), build the update9 grouped-clipped field on the
+    """Canonicalise (undo yaw), build the grouped-clipped field on the
     frontal canonical landmarks, then pull it back through the z-buffered depth map with
     far-side damping. Returns (d_img, rscale, rinfo, extra)."""
     size, G = cfg["size"], cfg["grid"]
@@ -163,7 +163,7 @@ def parse_path_fracs(spec):
 
 
 def path_field(dfield, t):
-    """u14 partial-path field. dfield is the restoration flow of the full variant
+    """Partial-path field. dfield is the restoration flow of the full variant
     (y(p) = x(p + d(p)), lm_x = lm_y + d(lm_y)). Scaling it by t gives a face that is the fraction t
     of the way from the GT to the full variant (t < 0: past the GT on the opposite side). The SAME
     convention holds for the scaled field, so t * d is exactly the restoration flow of x_t."""
@@ -184,7 +184,7 @@ def render_path_sample(crop_ws, lm_y, dfield, t, size, ss, interp, min_jac):
 
 
 def id_pairs_expected(id_fraction, k, n_path_per_variant=0):
-    """Expected identity pairs per GT so identity is ~id_fraction of ALL pairs. u14: with
+    """Expected identity pairs per GT so identity is ~id_fraction of ALL pairs. With
     --path-fracs every distorted variant brings n_path_per_variant extra pairs, so they are counted
     too (identity share stays ~id_fraction instead of dropping to id_fraction / (1 + n_path))."""
     n_non_id = k * (1 + int(n_path_per_variant))
@@ -288,22 +288,15 @@ def process_one(job):
         if kind == "distort":
             sev = sev_fn(rng)
             job_spec = D.spec_for_gender(gender, cfg["spec"]) if gender in ("male", "female") else cfg["spec"]
-            force_sign = cfg.get("force_sign") or {}
-            if cfg.get("use_direction_prior"):
-                job_spec, _ = __import__("fdlib.directions", fromlist=["apply_direction_prior"]).apply_direction_prior(
-                    job_spec, gender=gender or cfg.get("gender") or "all",
-                    force_sign=force_sign, prior_path=cfg.get("direction_prior"), warn=False)
             P = D.sample_params(rng, job_spec, sev, cfg["p_scale"],
                 min_active=cfg.get("min_active", 2), max_active=cfg.get("max_active", 6),
                 peak_active=cfg.get("peak_active"), gender=gender,
-                reverse_frac=float(cfg.get("reverse_frac") or 0.0),
-                reverse_scale=float(cfg.get("reverse_scale") or 0.5),
-                force_sign=force_sign,
                 sample_all=bool(cfg.get("sample_all")),
                 sigma_scale=float(cfg.get("sigma_scale") or 1.0),
                 morph_scale=float(cfg.get("morph_scale", 1.0)),
                 width_asym_prob=float(cfg.get("width_asym_prob", 0.18)),
-                width_asym_tier_probs=cfg.get("width_asym_tier_probs"))
+                width_asym_tier_probs=cfg.get("width_asym_tier_probs"),
+                sparse_frac=D.SPARSE_FRAC if cfg.get("use_sparse") else 0.0)
             fscale, dfield, u, resid, jmin = 1.0, None, None, 0.0, 0.0
             n_sigma = float(cfg.get("realism_clip", 1.5) or 0)
             if cfg.get("pose3d"):
@@ -312,15 +305,22 @@ def process_one(job):
                 d_full, rscale, rinfo = D.build_and_clip_grouped(
                     geom, P, lm_y, size, G, cfg["fh_factor"], n_sigma,
                     prior=cfg.get("clip_prior"))
-            # update8: scale the already-clipped update7 field by a per-sample
+            # scale the already-clipped field by a per-sample
             # global tier. strong ≈ 1.0 leaves the field unchanged.
             tier_redrawn = False
-            if cfg.get("use_tiers"):
+            asym_w = P.get("width_asym_tier", "none") != "none"
+            if cfg.get("use_tiers") and D.STRENGTH_MODE == "continuous":
+                # continuous scale from STRENGTH_RANGE; asymmetric-width samples start at
+                # STRENGTH_ASYM_MIN so the asymmetry stays visible.
+                tname, tscale = D.sample_strength_scale(rng, asym=asym_w)
+                tier_redrawn = bool(asym_w and D.STRENGTH_RANGE[0] < D.STRENGTH_ASYM_MIN)
+                d_full = (d_full * tscale).astype(np.float32)
+            elif cfg.get("use_tiers"):
                 tname, tscale = D.sample_severity_tier(
                     rng, cfg.get("tier_probs"), cfg.get("tier_scales"))
-                # v8: an asymmetric-width sample in the "almost" tier would be ~12-28% of the
+                # an asymmetric-width sample in the "almost" tier would be ~12-28% of the
                 # asymmetry (invisible). Redraw its tier among the visible ones (slight/strong).
-                if P.get("width_asym_tier", "none") != "none" and tname == "almost":
+                if asym_w and tname == "almost":
                     tier_redrawn = True
                     pr = list(D.parse_tier_probs(cfg.get("tier_probs")))
                     pr[0] = 0.0
@@ -333,8 +333,7 @@ def process_one(job):
             P["severity_tier"] = tname
             P["tier_scale"] = round(float(tscale), 4)
             P["tier_redrawn_for_asym"] = tier_redrawn
-            # v8.1: same Jacobian clamp as v7 (no protected_zone / BG_MIN_JAC). That clamp is
-            # global, so loosening it would also let nose/eyes/forehead through less damped.
+            # global Jacobian clamp (loosening it would also let nose/eyes/forehead through less damped)
             dfield, fscale, jmin = D.scale_field_to_jac(
                 d_full, size, min_jac=float(cfg["min_jac"]))
             if jmin <= float(cfg["min_jac"]):
@@ -368,7 +367,7 @@ def process_one(job):
             meta.update(params=None, severity_tier="identity", tier_scale=0.0,
                         realized_width_right=0.0, realized_width_left=0.0)
         _emit(sid, kind, k, meta, x_img, lm_x, dfield, rng)
-        # ---- u14: partial-path samples of this distorted variant (opt-in --path-fracs)
+        # ---- partial-path samples of this distorted variant (opt-in --path-fracs)
         if kind == "distort" and path_fracs:
             # own rng: never touches the main per-GT stream, so every existing sample is identical
             # with or without --path-fracs (also with --degrade / --gt-resample).

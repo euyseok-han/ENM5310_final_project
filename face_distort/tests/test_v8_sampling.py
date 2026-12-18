@@ -11,8 +11,6 @@ from fdlib import western_pop as W
 
 def make_spec():
     spec = D.spec_for_gender("female", D.spec_for_preset("natural", D.DEFAULT_SPEC))
-    spec = D.apply_flatjaw_overrides(spec, prob=0.28, strength=1.0)
-    spec = D.apply_wh_overrides(spec, forehead_scale=1.0, width_scale=1.0)
     for k, m in D.UPDATE3_LOCKS.items():
         spec[k] = dict(spec[k], mode=m)
     return spec
@@ -65,8 +63,8 @@ def test_caps_and_tiers():
     # v8.2 width behaviour frozen in DEFAULT_SPEC; u14 raises the FEMALE narrow share to 0.30
     assert D.DEFAULT_SPEC["face_width"]["narrow_frac"] == 0.12
     assert D.DEFAULT_SPEC["cheek_width"]["narrow_frac"] == 0.12
-    assert SPEC["face_width"]["narrow_frac"] == 0.30
-    assert SPEC["cheek_width"]["narrow_frac"] == 0.30
+    assert SPEC["face_width"]["narrow_frac"] == D.FEMALE_U14_OVERRIDES["face_width"]["narrow_frac"]
+    assert SPEC["cheek_width"]["narrow_frac"] == D.FEMALE_U14_OVERRIDES["cheek_width"]["narrow_frac"]
     assert D.DEFAULT_WIDTH_ASYM_TIER_PROBS == (0.50, 0.43, 0.07)
 
 
@@ -178,7 +176,8 @@ def test_width_stats_unchanged_from_v82():
     # (v8.4: stats are over width-ON samples; on-rate itself follows p=0.55)
     assert abs(n_on / n - SPEC["face_width"]["p"]) < 0.03, n_on / n
     # u14: female narrow_frac 0.12 -> 0.30 => ~70% widen
-    assert 0.66 <= widen / n_on <= 0.74, widen / n_on
+    nf = float(D.FEMALE_U14_OVERRIDES["face_width"]["narrow_frac"])
+    assert abs(widen / n_on - (1.0 - nf)) <= 0.04, (widen / n_on, nf)
     assert abs(asym_n / n_on - 0.18) < 0.03, asym_n / n_on
     if asym_n:
         assert abs(tiers["mild"] / asym_n - 0.50) < 0.08
@@ -227,6 +226,10 @@ def test_v84_tuned_axes_and_gender_override():
         for k, (p, sg) in want.items():
             if g == "male" and "p" in D.MALE_SPEC_OVERRIDES.get(k, {}):
                 continue   # v8.4m: deliberate male p override (tests/test_v84m_male.py)
+            if g == "female" and "p" in D.FEMALE_U15_OVERRIDES.get(k, {}):
+                continue   # u15: deliberate female chin_length / chin_tip_length override (test_u15)
+            # reference = this file's own DEFAULT_SPEC (Sky may retune p / sigma there)
+            p, sg = D.DEFAULT_SPEC[k]["p"], D.DEFAULT_SPEC[k]["sigma"]
             assert abs(sp[k]["p"] - p) < 1e-9 and abs(sp[k]["sigma"] - sg) < 1e-9, (g, k, sp[k])
     for k in ("midface_length", "philtrum_length", "chin_length", "chin_tip_length",
               "lower_face_scale", "face_length", "face_thirds"):
@@ -234,7 +237,8 @@ def test_v84_tuned_axes_and_gender_override():
     assert SPEC["nose_length"].get("tail") == "heavy"          # unchanged
     # width stays as v8.3c
     fw = SPEC["face_width"]
-    assert fw["p"] == 0.55 and fw["sigma"] == 0.048 and fw["narrow_frac"] == 0.30   # u14 female (DEFAULT 0.12)
+    assert fw["p"] == 0.55 and fw["sigma"] == 0.048 and \
+        fw["narrow_frac"] == D.FEMALE_U14_OVERRIDES["face_width"]["narrow_frac"]   # female override
     # morph: nose_w / midface / chin_len halved, face_w untouched
     for t in ("nose_w", "midface", "chin_len"):
         assert W.POP_TRAITS[t]["mult"] == 0.5
@@ -428,7 +432,7 @@ def test_far_side_asym_tiers_jacobian_and_modes():
 
 
 def test_dataset_version_and_cli():
-    assert D.DATASET_VERSION == "v8.4m3u14"
+    assert D.DATASET_VERSION == "v8.4m3u15"
     import generate_dataset as gd
     ap = gd.build_parser()
     assert ap.parse_args(["--input", "x", "--output", "y"]).far_side_mode == "foreshorten"

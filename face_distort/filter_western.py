@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v8.4m: keep only Western (FairFace "White") faces from a GT folder.
+"""Keep only Western (FairFace "White") faces from a GT folder.
 
 CelebA / CelebAMask-HQ has no race/ethnicity label (only Male, Pale_Skin, ...), so
 select_celebahq_subset.py cannot do this. Run it AFTER select_celebahq_subset.py:

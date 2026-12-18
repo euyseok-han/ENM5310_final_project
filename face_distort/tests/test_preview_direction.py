@@ -1,19 +1,17 @@
-"""v8.4m3b: preview_u12 --all-axes / --direction (Sky t239u). python tests/test_v84m3b_preview_direction.py
-
-Checks the sign of every axis under --direction default / reverse for male and female, the
-sampler interaction rules, that the old --force-axis/--width-sign path is unchanged, and that
-the stacked fields build (fold guard keeps min Jacobian >= 0.5)."""
+"""preview_distortions.py --all-axes / --direction: sign of every axis in both directions for male and
+female, the sampler interaction rules, the --force-axis path, and that the stacked fields build
+(fold guard keeps min Jacobian >= 0.5). python tests/test_preview_direction.py"""
 import os, sys
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 from fdlib import distortions as D
-import preview_u12 as PV
+import preview_distortions as PV
 
 L = np.load(os.path.join(HERE, "data", "frontal_mesh_512.npy")).astype(np.float64)[:, :2]
 G = D.face_geometry(L)
 SIZE = 512
-NO_REVERSE = ("flat_jawline", "nose_deviate", "jaw_rounding")
+NO_REVERSE = ("flat_jawline", "jaw_rounding", "mouth_corner_droop")      # nose_deviate has a reverse side in the spec (same cap)
 
 
 def _spec(g):
@@ -39,7 +37,7 @@ def test_signs_every_axis_both_directions():
         for k in PV.all_axes_list(sp, 1.0):
             if k == "region_morph":
                 continue
-            lo, hi = D.axis_sample_max(k, sp, force_sign=dict(D.UPDATE3_LOCKS))
+            lo, hi = D.axis_sample_max(k, sp)
             mode = PV.axis_effective_mode(sp, k)
             dv = PV.direction_amt(sp, k, "default")
             rv = PV.direction_amt(sp, k, "reverse")
@@ -51,26 +49,24 @@ def test_signs_every_axis_both_directions():
                 assert rv < 0 and abs(rv + dv) < 1e-9, (g, k, dv, rv)   # same max both sides
             if k in NO_REVERSE:
                 assert rv == 0.0, (g, k)
+            if k == "nose_deviate":
+                assert -D.NOSE_DEVIATE_AMT_MAX - 1e-9 <= rv < 0 < dv <= D.NOSE_DEVIATE_AMT_MAX + 1e-9, (g, dv, rv)
 
 
-def test_eye_lock_exempt_quirk_fixed():
+def test_eyes_and_nose_reverse_side():
     m, f = _spec("male"), _spec("female")
     for k in ("eye_width", "eye_opening"):
-        s = m[k]
-        dv, rv = PV.direction_amt(m, k, "default"), PV.direction_amt(m, k, "reverse")
-        assert dv < 0 < rv, (k, dv, rv)                                 # default SHRINKS
-        assert abs(rv - abs(dv) * float(s["reverse_scale"])) < 2e-5, (k, dv, rv)
-        # old API unchanged: sign '+' still returns the enlargement for lock_exempt eyes
-        assert D.axis_force_max_amt(k, m, sign="+", force_sign=dict(D.UPDATE3_LOCKS)) == rv
-        # female: locked by UPDATE3_LOCKS -> no enlargement in the dataset -> reverse 0
-        assert PV.direction_amt(f, k, "default") < 0 and PV.direction_amt(f, k, "reverse") == 0.0
+        for sp in (m, f):
+            dv, rv = PV.direction_amt(sp, k, "default"), PV.direction_amt(sp, k, "reverse")
+            assert dv < 0 < rv, (k, dv, rv)                              # default SHRINKS
+            assert abs(rv - abs(dv) * float(sp[k]["reverse_scale"])) < 2e-5, (k, dv, rv)
+            assert D.axis_force_max_amt(k, sp, sign="+") == rv           # '+' shows the enlargement
+        assert abs(PV.direction_amt(f, k, "reverse") + 0.5 * PV.direction_amt(f, k, "default")) < 2e-5   # female: enlarge max = 0.5x shrink max
+    assert PV.direction_amt(m, "nostril_width", "reverse") == 0.0        # male: wider-only
+    dv, rv = PV.direction_amt(f, "nostril_width", "default"), PV.direction_amt(f, "nostril_width", "reverse")
+    assert rv < 0 < dv and abs(rv + 0.5 * dv) < 2e-5, (dv, rv)           # female: narrow max = 0.5x widen max
     for g in ("male", "female"):
         sp = _spec(g)
-        if g == "male":
-            assert PV.direction_amt(sp, "nostril_width", "reverse") == 0.0    # wider-only lock
-        else:   # u14 female: lock_exempt, reverse side = -0.7 x widen max
-            dv, rv = PV.direction_amt(sp, "nostril_width", "default"), PV.direction_amt(sp, "nostril_width", "reverse")
-            assert rv < 0 < dv and abs(rv + 0.7 * dv) < 2e-5, (dv, rv)
         assert PV.direction_amt(sp, "eye_asym_scale", "reverse") == 0.0
         fw_lo, fw_hi = D.face_width_sample_limits(sp)
         assert PV.direction_amt(sp, "face_width", "default") == fw_hi
@@ -103,19 +99,19 @@ def test_direction_params_interactions():
     f = _spec("female")
     FR = PV.direction_params(f, PV.all_axes_list(f, 1.0), "reverse", rng, "female")
     assert FR["face_aspect_mode"] == "wide_short" and FR["face_length"] < 0
-    assert "jaw_rounding" not in FR and FR.get("forehead_profile") == "shift"   # Sky 2026-12-08: female shift profile
+    assert "jaw_rounding" not in FR and FR.get("forehead_profile") == "shift"
     # left/right sides are random per image
     sides = {PV.direction_params(m, axes, "default", np.random.default_rng(i), "male")["eye_asym_side"]
              for i in range(20)}
     assert sides == {"left", "right"}
 
 
-def test_old_force_path_unchanged():
+def test_force_params_width_sign():
     m = _spec("male")
     rng = np.random.default_rng(3)
     P = PV.force_params(m, ["eye_width", "face_width", "gonial_angle"], True, rng, "male",
                         0.30, "natural", 1.0, 1.0, width_sign="+", force_max=True)
-    assert P["eye_width"] > 0                     # legacy: '+' shows the enlargement side
+    assert P["eye_width"] > 0                     # '+' shows the enlargement side
     assert P["face_width"] == D.face_width_sample_limits(m)[1]
     P = PV.force_params(m, ["eye_width", "face_width"], True, rng, "male",
                         0.30, "natural", 1.0, 1.0, width_sign="-", force_max=True)

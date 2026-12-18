@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v8.4m3: evaluate one or more checkpoints on the HELD-OUT identities of a dataset (test split).
+"""Evaluate one or more checkpoints on the HELD-OUT identities of a dataset (test split).
 
 How the split works (read from generate_dataset.py / train/dataset.py / train/train.py):
   * generate_dataset.py writes a `split` column into manifest.csv BY IDENTITY

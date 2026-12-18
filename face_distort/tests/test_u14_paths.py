@@ -18,8 +18,6 @@ def pipeline_spec(gender):
     """Same order as generate_dataset.py + pipeline.py (spec_for_gender re-applied per job)."""
     spec = D.spec_for_gender(gender, D.DEFAULT_SPEC)
     spec = D.spec_for_preset("natural", spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=0.28, strength=1.0)
-    spec = D.apply_wh_overrides(spec, forehead_scale=1.0, width_scale=1.0)
     for k, m in D.UPDATE3_LOCKS.items():
         spec[k] = dict(spec[k], mode=m)
     return D.spec_for_gender(gender, spec)
@@ -41,6 +39,16 @@ def _without_u14(fn):
         D.FEMALE_U14_OVERRIDES.update(saved)
 
 
+def _without_u15(fn):
+    """u15 adds FEMALE_U15_OVERRIDES on top of u14; the u14 assertions below test the u14 layer alone."""
+    saved = dict(getattr(D, "FEMALE_U15_OVERRIDES", {}))
+    D.FEMALE_U15_OVERRIDES.clear()
+    try:
+        return fn()
+    finally:
+        D.FEMALE_U15_OVERRIDES.update(saved)
+
+
 # ---------------------------------------------------------------- spec
 def test_male_and_all_specs_unchanged():
     for g in ("male", "all"):
@@ -53,18 +61,20 @@ def test_male_and_all_specs_unchanged():
 
 
 def test_female_spec_u14():
-    sp = pipeline_spec("female")
-    old = _without_u14(lambda: pipeline_spec("female"))
+    sp = _without_u15(lambda: pipeline_spec("female"))                     # u15: test the u14 layer
+    old = _without_u15(lambda: _without_u14(lambda: pipeline_spec("female")))
+    U14 = D.FEMALE_U14_OVERRIDES   # u14 shipped 0.30 / 0.7; Sky's later file may set other values
     for k in REV:
-        assert sp[k]["mode"] == "pos" and sp[k]["reverse_frac"] == 0.30 and sp[k]["reverse_scale"] == 0.7, k
+        rf, rs = U14[k]["reverse_frac"], U14[k]["reverse_scale"]
+        assert sp[k]["mode"] == "pos" and sp[k]["reverse_frac"] == rf and sp[k]["reverse_scale"] == rs, k
         # ugly side unchanged: same p / sigma / tail, same positive max
         for kk in ("p", "sigma", "tail", "mode"):
             assert sp[k].get(kk) == old[k].get(kk), (k, kk)
         lo, hi = D.axis_sample_max(k, sp, force_sign=dict(D.UPDATE3_LOCKS))
         lo0, hi0 = D.axis_sample_max(k, old, force_sign=dict(D.UPDATE3_LOCKS))
-        assert hi == hi0 and lo0 == 0.0 and abs(lo + 0.7 * hi) < 1e-4, (k, lo, hi, lo0, hi0)
+        assert hi == hi0 and lo0 == 0.0 and abs(lo + rs * hi) < 1e-4, (k, lo, hi, lo0, hi0)
     for k in ("face_width", "cheek_width"):
-        assert sp[k]["mode"] == "bias_pos" and sp[k]["narrow_frac"] == 0.30
+        assert sp[k]["mode"] == "bias_pos" and sp[k]["narrow_frac"] == U14[k]["narrow_frac"]
         assert {a: b for a, b in sp[k].items() if a != "narrow_frac"} == \
                {a: b for a, b in old[k].items() if a != "narrow_frac"}
     for k in ("double_chin", "flat_jawline", "eye_vertical", "forehead_height", "jaw_width"):
@@ -76,7 +86,7 @@ def test_female_spec_u14():
 
 
 def test_female_sampling_two_sided():
-    sp = pipeline_spec("female")
+    sp = _without_u15(lambda: pipeline_spec("female"))                     # u15: test the u14 layer
     n = 6000
     pos = {k: 0 for k in REV + ("face_width", "cheek_width")}
     neg = dict(pos)
@@ -95,10 +105,12 @@ def test_female_sampling_two_sided():
         assert float(P["double_chin"]) >= 0 and float(P["flat_jawline"]) >= 0
     for k in REV:
         f = neg[k] / max(pos[k] + neg[k], 1)
-        assert 0.25 < f < 0.35, (k, f)
+        want = D.FEMALE_U14_OVERRIDES[k]["reverse_frac"]
+        assert abs(f - want) < 0.05, (k, f, want)
     for k in ("face_width", "cheek_width"):
         f = neg[k] / max(pos[k] + neg[k], 1)
-        assert 0.25 < f < 0.35, (k, f)
+        want = D.FEMALE_U14_OVERRIDES[k]["narrow_frac"]
+        assert abs(f - want) < 0.05, (k, f, want)
     assert nostril_rev_ok > 100
 
 

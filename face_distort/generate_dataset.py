@@ -26,11 +26,11 @@ from fdlib.split import assign_splits
 EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 FIELDS = ["sample_id", "gt_id", "identity_id", "kind", "k", "x_path", "y_path", "meta_path",
           "flow_path", "active", "severity", "split", "gender", "severity_tier", "tier_scale", "yaw_deg",
-          # v8: width / asymmetry QA columns (every sampled value is also in meta/<sample_id>.json)
+          # width / asymmetry QA columns (every sampled value is also in meta/<sample_id>.json)
           "dataset_version", "face_width", "width_asym_tier", "width_asym_weak_mul", "width_asym_side",
           "realized_width_right", "realized_width_left", "inverse_residual_px", "jacobian_min_face",
           "field_scale", "jac_scale",
-          # u14: partial-path samples (kind=path); empty for distort / identity rows
+          # partial-path samples (kind=path); empty for distort / identity rows
           "path_frac"]
 
 
@@ -63,7 +63,7 @@ def build_parser():
     ap.add_argument("--id-fraction", type=float, default=0.05,
                     help="fraction of ALL pairs that are identity pairs (x=y, no geometric change)")
     ap.add_argument("--path-fracs", default=None,
-                    help="u14 (opt-in, default off): comma list of fractions t, e.g. 0.6,0.3,-0.2. For EVERY "
+                    help="opt-in (default off): comma list of fractions t, e.g. 0.6,0.3,-0.2. For EVERY "
                          "distorted variant also write kind=path pairs whose input is the same final field "
                          "scaled by t (x_t = GT warped by t*d; t<0 = past the GT on the opposite side), "
                          "target y = GT, saved flow = t*d. Teaches 'smaller correction near the optimum' "
@@ -71,7 +71,7 @@ def build_parser():
                          "are then sized against ALL pairs so they stay ~--id-fraction. A partial whose "
                          "t*d folds (Jacobian <= --min-jac) is skipped.")
     ap.add_argument("--path-prob", type=float, default=1.0,
-                    help="u14: keep each partial with this probability (own rng; 1.0 = all)")
+                    help="keep each partial with this probability (own rng; 1.0 = all)")
     ap.add_argument("--size", type=int, default=512, help="output crop size (square)")
     ap.add_argument("--supersample", type=int, default=2,
                     help="warp at size*N then INTER_AREA downscale (reduces resampling softness)")
@@ -79,48 +79,35 @@ def build_parser():
     ap.add_argument("--eye-y", type=float, default=0.40, help="eye-midpoint height / crop size")
     ap.add_argument("--max-yaw", type=float, default=0.30, help="skip if |yaw ratio| above (0 = frontal)")
     ap.add_argument("--pose3d", action="store_true",
-                    help="update10: 3D-aware distortion for turned heads (undo yaw -> distort -> re-rotate, "
+                    help="3D-aware distortion for turned heads (undo yaw -> distort -> re-rotate, "
                          "far-side damping). Uses --min/--max-yaw-deg instead of --max-yaw.")
     ap.add_argument("--min-yaw-deg", type=float, default=0.0, help="with --pose3d: skip faces with |yaw| below")
     ap.add_argument("--max-yaw-deg", type=float, default=45.0, help="with --pose3d: skip faces with |yaw| above")
     ap.add_argument("--no-far-damp", action="store_true", help="with --pose3d: disable far-side damping (ablation)")
-    ap.add_argument("--far-side-mode", choices=["v84", "foreshorten"], default="foreshorten",
-                    help="with --pose3d (v8.4y): how the FAR (receding) half of a turned face is warped. "
+    ap.add_argument("--far-side-mode", choices=["uniform", "foreshorten"], default="foreshorten",
+                    help="with --pose3d: how the FAR (receding) half of a turned face is warped. "
                          "foreshorten (default): its horizontal displacement is scaled by the far/near half-width "
                          "ratio (perspective foreshortening), so its relative change is <= the near half's. "
-                         "v84: old behaviour (same pixel push on both halves). Identical at yaw 0.")
+                         "uniform: same pixel push on both halves. Identical at yaw 0.")
     ap.add_argument("--max-pad", type=float, default=0.15, help="skip if crop leaves the image by more than this fraction")
     ap.add_argument("--severity", default="natural",
                     help="natural|mixed|dramatic|ugly|low|mild|medium|high|<float>. "
-                         "natural (권장): v8.4부터 각 유형이 자기 확률 p로 독립적으로 켜지고(Bernoulli), 켜진 유형의 세기는 대부분 작고, "
+                         "natural (권장): 각 유형이 자기 확률 p로 독립적으로 켜지고(Bernoulli), 켜진 유형의 세기는 대부분 작고, "
                          "합쳐도 실제 사람처럼 보이게 2.75σ로 자릅니다. "
-                         "natural은 샘플마다 전체 세기 티어(거의/조금/많이=update7)를 고릅니다. "
+                         "natural은 샘플마다 전체 세기 배율을 연속으로 고르고(STRENGTH_RANGE), 일부 샘플은 축 1~3개만 켭니다(SPARSE_FRAC). "
                          "목표는 많이 왜곡하는 게 아니라 덜 매력적이면서 있을 법한 얼굴입니다. "
-                         "방향은 update3 한쪽(눈 작아짐, 콧볼 넓어짐 등).")
+                         "축별 방향과 값은 fdlib/distortions.py의 DEFAULT_SPEC (남자: MALE_SPEC_OVERRIDES).")
     ap.add_argument("--p-scale", type=float, default=1.0, help="multiplier for all distortion probabilities")
-    ap.add_argument("--flatjaw-prob", type=float, default=0.28,
-                    help="probability of the update12 flat-jawline axis (weak/retracted chin + "
-                         "wider side jaw, straighter jawline). Even under --severity natural this "
-                         "axis is Bernoulli, not always-on. 0 disables it.")
-    ap.add_argument("--flatjaw-strength", type=float, default=1.0,
-                    help="multiplier on the flat-jawline sigma (default 1.0 = sigma 0.080, "
-                         "comparable to gonial_angle / chin_width)")
-    ap.add_argument("--forehead-scale", type=float, default=1.0,
-                    help="multiplier on forehead_height / forehead_width sigma "
-                         "(default 1.0 already raises both vs update11; leave at 1 unless you want them stronger/weaker)")
-    ap.add_argument("--width-scale", type=float, default=1.0,
-                    help="multiplier on face_width / cheek_width / cheekbone_protrusion sigma "
-                         "(default 1.0 = moderate; keep near 1 so width control does not take over)")
     ap.add_argument("--morph-scale", type=float, default=1.0,
                     help="user multiplier on the generic Western-population proportion/angle layer. "
                          "Effective scale is DEFAULT_MORPH_SCALE (0.24) times this value, so "
                          "default 1.0 = the designed 0.24 of one pop SD per trait; 0 disables it.")
     ap.add_argument("--width-asym-prob", type=float, default=0.18,
                     help="fraction of samples with left/right unbalanced face width (0 disables). "
-                         "v8: tiered, see --width-asym-tier-probs. Applied in the frontalized frame.")
+                         "Tiered, see --width-asym-tier-probs. Applied in the frontalized frame.")
     ap.add_argument("--width-asym-tier-probs", nargs=3, type=float, default=None,
                     metavar=("MILD", "STRONG", "EXTREME"),
-                    help="v8 split of the asym samples (default 0.50 0.43 0.07). mild: weak side moves "
+                    help="split of the asym samples (default 0.50 0.43 0.07). mild: weak side moves "
                          "30-60%% of the dominant side; strong: weak side does not move (0%%); "
                          "extreme: weak side moves the OPPOSITE way (-30..-70%%), keep it rare.")
 
@@ -129,47 +116,31 @@ def build_parser():
     ap.add_argument("--max-active", type=int, default=None,
                     help="subset 방식일 때만 사용 (natural/ugly는 기본으로 전부 적용하므로 무시)")
     ap.add_argument("--no-sample-all", action="store_true",
-                    help="natural/ugly에서도 예전처럼 n개만 고르게 함")
+                    help="natural/ugly에서도 n개만 고르게 함 (subset 방식)")
     ap.add_argument("--sigma-scale", type=float, default=None,
                     help="전체 왜곡 세기 배율 (기본: natural 0.30, ugly 1.10, 그 외 1.0). "
                          "합친 결과가 과하면 realism-clip이 더 줄입니다.")
     ap.add_argument("--no-tiers", action="store_true",
-                    help="natural의 샘플 전체 세기 티어(거의/조금/많이)를 끄고 전부 update7 세기로 둠")
+                    help="natural의 샘플 전체 세기 배율(연속 또는 티어)을 끄고 전부 전체 세기로 둠")
     ap.add_argument("--tier-probs", nargs=3, type=float, default=None,
                     metavar=("ALMOST", "SLIGHT", "STRONG"),
-                    help="almost/slight/strong 비율 (기본 1/3 1/3 1/3). 합이 1이 아니면 정규화")
+                    help="STRENGTH_MODE='tiers' 일 때만: almost/slight/strong 비율 (기본 1/3 1/3 1/3). 합이 1이 아니면 정규화")
     ap.add_argument("--tier-scales", nargs=3, default=None,
                     metavar=("ALMOST", "SLIGHT", "STRONG"),
-                    help="각 티어 배율 범위 lo,hi (기본 0.12,0.28 0.45,0.70 0.97,1.03). "
-                         "strong≈1.0이 update7과 동일")
+                    help="STRENGTH_MODE='tiers' 일 때만: 각 티어 배율 범위 lo,hi (기본 0.12,0.28 0.45,0.70 0.97,1.03). "
+                         "strong≈1.0이 전체 세기")
     ap.add_argument("--gender", choices=["male", "female", "all"], default="all",
                     help="CelebA Male 속성으로 필터하고, 성별별 왜곡 방향을 씁니다. "
                          "attr 파일이 없어도 폴더가 이미 나뉘어 있으면 이 값으로 태그만 붙입니다.")
     ap.add_argument("--attr-file", default=None,
                     help="CelebAMask-HQ\\CelebAMask-HQ-attribute-anno.txt 또는 list_attr_celeba.txt. "
                          "파일은 CelebAMask-HQ 폴더 안에 있습니다. 생략하면 input/상위 폴더에서 자동 탐색합니다.")
-    ap.add_argument("--spec", default=None,
-                    help="JSON file overriding DEFAULT_SPEC, or the preset name 'mild' (older 11-type milder spec)")
     ap.add_argument("--fh-factor", type=float, default=0.5, help="hairline extrapolation (x glabella->oval-top)")
     ap.add_argument("--min-jac", type=float, default=0.5, help="min Jacobian determinant; field is shrunk if violated")
     ap.add_argument("--realism-clip", type=float, default=None,
                     help="왜곡된 얼굴형이 실제 얼굴 분포 nσ 안에 있도록 필드를 줄임 "
                          "(기본: natural/ugly 2.75σ of CelebA ordinary (or bundled prior), 그 외 2.5; 0=끄기). "
                          "direction_prior_{gender}.json이 있으면 그 ordinary 표준편차를 씁니다.")
-    ap.add_argument("--reverse-frac", type=float, default=0.0,
-                    help="한쪽 방향 왜곡을 반대로 걸 확률 (기본 0). 예전에 쓰던 0.2는 --reverse-frac 0.2.")
-    ap.add_argument("--reverse-scale", type=float, default=0.5,
-                    help="magnitude multiplier for reversed (opposite-direction) samples")
-    ap.add_argument("--force-sign", nargs="*", default=[],
-                    help="lock signs regardless of the direction JSON, e.g. "
-                         "nostril_width=+ eye_size=-  (default: none, even if a prior is present)")
-    ap.add_argument("--direction-prior", default=None,
-                    help="path to direction_prior_{gender}.json from estimate_ordinary_dev.py "
-                         "(default: fdlib/direction_prior_{gender}.json if present). "
-                         "Signs are applied only with --use-direction-prior; otherwise the file is used only for realism-clip stats.")
-    ap.add_argument("--use-direction-prior", action="store_true",
-                    help="왜곡 방향을 CelebA Attractive±1 데이터 prior로 바꿈 "
-                         "(기본은 update3 수작업 방향: 눈 작아짐, 콧볼 넓어짐, 성별별 턱/눈썹).")
     ap.add_argument("--interp", choices=["lanczos4", "cubic"], default="lanczos4")
     g = ap.add_argument_group("blur / resampling-shortcut handling")
     g.add_argument("--gt-resample", dest="gt_resample", action="store_true", default=True,
@@ -222,9 +193,11 @@ def resolve_natural_defaults(a):
         a.sigma_scale = 0.30 if a.severity == "natural" else (1.10 if a.severity == "ugly" else 1.0)
     if a.realism_clip is None:
         a.realism_clip = 2.75 if sample_all else 2.5
-    # update8 tiers: default on for natural only. Strong tier is update7 (×≈1).
+    # severity tiers: default on for natural only (strong tier ×≈1).
     no_tiers = bool(getattr(a, "no_tiers", False))
     a.use_tiers = bool(a.severity == "natural" and sample_all and not no_tiers)
+    # sparse samples (SPARSE_FRAC in fdlib/distortions.py): natural only
+    a.use_sparse = bool(a.severity == "natural" and sample_all)
     try:
         a.width_asym_tier_probs = D.parse_width_asym_tier_probs(getattr(a, "width_asym_tier_probs", None))
         a.tier_probs = D.parse_tier_probs(getattr(a, "tier_probs", None))
@@ -310,7 +283,7 @@ def merge_partial_into_manifest(out_dir):
 
 
 def code_fingerprint():
-    """sha256 over the generator sources actually used for this run (v8: recorded in config.json)."""
+    """sha256 over the generator sources actually used for this run (recorded in config.json)."""
     import hashlib
     here = os.path.dirname(os.path.abspath(__file__))
     h, files = hashlib.sha256(), []
@@ -325,7 +298,7 @@ def code_fingerprint():
 
 
 def write_config(a, cfg, jobs):
-    """v8: full, versioned record of how this dataset was made (args + spec + constants + env)."""
+    """Full, versioned record of how this dataset was made (args + spec + constants + env)."""
     import platform
     import cv2
     import numpy as np
@@ -354,7 +327,7 @@ def _f(x):
 
 
 def write_stats(out_dir, rows):
-    """v8: distribution summary so severity/asym/width coverage can be checked before training."""
+    """Distribution summary so severity/asym/width coverage can be checked before training."""
     import numpy as np
     from collections import Counter
     dist = [r for r in rows if r.get("kind") == "distort"]
@@ -415,113 +388,73 @@ def main():
     for sub in ["gt", "x", "meta"] + (["flow"] if a.save_flow else []):
         os.makedirs(os.path.join(a.output, sub), exist_ok=True)
 
-    if a.spec in ("mild", "legacy"):
-        base = D.MILD_SPEC
-    elif a.spec:
-        loaded = json.load(open(a.spec, encoding="utf-8"))
-        merged = {k: dict(v) for k, v in D.DEFAULT_SPEC.items()}
-        for k, v in loaded.items():
-            merged.setdefault(k, {}).update(v)
-        base = merged
-    else:
-        base = D.DEFAULT_SPEC
-    # For --gender all, keep shared/default directions (no single-gender override).
-    # If the folder was already split and stamped, apply that gender's directions.
+    # Distortion spec: DEFAULT_SPEC (female / shared) or the male model (spec_for_gender).
+    # With --gender all, pipeline.py still uses the male / female spec for tagged images.
     stamped = {g for g in gender_of_path.values() if g in ("male", "female")}
     if a.gender in ("male", "female"):
-        spec = D.spec_for_gender(a.gender, base)
+        spec = D.spec_for_gender(a.gender)
     elif len(stamped) == 1:
         only = next(iter(stamped))
-        spec = D.spec_for_gender(only, base)
+        spec = D.spec_for_gender(only)
         print(f"using {only} distortion directions (all tagged images are {only})")
     else:
-        spec = base
-    from fdlib.directions import apply_direction_prior, parse_force_sign, load_direction_prior
-    try:
-        force_sign = parse_force_sign(getattr(a, "force_sign", None))
-    except ValueError as e:
-        sys.exit(str(e))
+        spec = D.spec_for_gender("all")
     gender_for_prior = a.gender if a.gender in ("male", "female") else (
         next(iter(stamped)) if len(stamped) == 1 else "all")
-    spec = D.spec_for_preset(a.severity, spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=a.flatjaw_prob, strength=a.flatjaw_strength)
-    spec = D.apply_wh_overrides(spec, forehead_scale=a.forehead_scale, width_scale=a.width_scale)
     fj = spec.get("flat_jawline") or {}
     print(f"flat_jawline: p={fj.get('p')} sigma={fj.get('sigma')} "
           f"cap={D.FLAT_JAW_AMT_MAX} (Bernoulli even under natural)")
     fh, fw = spec.get("forehead_height") or {}, spec.get("forehead_width") or {}
     print(f"forehead: height p={fh.get('p')} sigma={fh.get('sigma')}  "
-          f"width p={fw.get('p')} sigma={fw.get('sigma')}  "
-          f"(--forehead-scale {a.forehead_scale})")
+          f"width p={fw.get('p')} sigma={fw.get('sigma')}")
     print(f"region_morph: morph_scale={a.morph_scale} "
           f"effective={D.effective_morph_scale(a.morph_scale):.4f} "
           f"(DEFAULT_MORPH_SCALE * morph_scale; 0 disables)")
-    prior_used = None
-    if getattr(a, "use_direction_prior", False):
-        spec, prior_used = apply_direction_prior(
-            spec, gender=gender_for_prior, force_sign=force_sign,
-            prior_path=getattr(a, "direction_prior", None), warn=True)
-        if prior_used:
-            print(f"direction prior (signs): {prior_used}")
-            rec = load_direction_prior(gender_for_prior, getattr(a, "direction_prior", None))
-            if rec:
-                modes = rec.get("modes") or {}
-                print("applied modes:", ", ".join(f"{k}={modes[k]}" for k in sorted(modes)))
-        else:
-            print("warning: --use-direction-prior was set but no direction_prior JSON was found; "
-                  "falling back to update3 signs")
-    if not prior_used:
-        for k, mode in D.UPDATE3_LOCKS.items():
-            force_sign.setdefault(k, mode)
-        for k, mode in force_sign.items():
-            if k in spec:
-                spec[k] = dict(spec[k], mode=mode)
-        print("directions: update3 one-sided (eye smaller, alae wider, gender jaw/chin/brow). "
-              "Add --use-direction-prior to follow Attractive±1 JSON signs instead.")
-    exempt = [k for k, v in spec.items() if v.get("lock_exempt")]
-    if exempt:
-        print("two-sided despite the update3 lock (lock_exempt; capped reverse side):", ", ".join(exempt))
-    u14 = [k for k in getattr(D, "FEMALE_U14_OVERRIDES", {}) if k in spec
-           and (spec[k].get("reverse_frac") or spec[k].get("narrow_frac") is not None)]
-    if (a.gender == "female" or gender_for_prior == "female") and u14:
-        print("u14 female two-sided: " + ", ".join(
-            f"{k} " + (f"rev={spec[k].get('reverse_frac')}x{spec[k].get('reverse_scale')}"
-                       if spec[k].get("reverse_frac") else f"narrow={spec[k].get('narrow_frac')}")
-            for k in u14))
+    rev = [k for k, v in spec.items() if v.get("reverse_frac")]
+    if rev:
+        print("reverse side (frac x scale): " + ", ".join(
+            f"{k} {spec[k]['reverse_frac']}x{spec[k].get('reverse_scale', 1.0)}" for k in rev))
     if a.path_fracs:
         n_p = len(a.path_fracs) * float(a.path_prob)
-        print(f"u14 path samples: fracs={a.path_fracs} prob={a.path_prob} -> ~{n_p:.2f} extra pairs per "
+        print(f"path samples: fracs={a.path_fracs} prob={a.path_prob} -> ~{n_p:.2f} extra pairs per "
               f"distorted variant (~x{1 + n_p:.2f} dataset); identity pairs sized to "
               f"{a.id_fraction:.0%} of all pairs")
     else:
-        print("u14 path samples: off (--path-fracs not set)")
-    extra = [k for k in getattr(D, "MALE_EXTRA_AXES", {}) if k in spec]
+        print("path samples: off (--path-fracs not set)")
+    extra = [k for k in D.MALE_EXTRA_AXES if k in spec]
     if extra:
-        print("v8.4m3 male-only axes: " + ", ".join(
+        print("male-only axes: " + ", ".join(
             f"{k} p={spec[k].get('p')} sigma={spec[k].get('sigma')}" for k in extra)
             + f"; forehead_height profile={(spec.get('forehead_height') or {}).get('profile', 'band')}")
-    if force_sign:
-        print("force-sign:", ", ".join(f"{k}={v}" for k, v in force_sign.items()),
-              f"  reverse-frac={getattr(a, 'reverse_frac', 0)}")
     if a.sample_all:
-        print(f"preset={a.severity}: each type on with its own p (v8.4 Bernoulli), mostly-small strengths, "
+        print(f"preset={a.severity}: each type on with its own p (Bernoulli), mostly-small strengths, "
               f"sigma_scale={a.sigma_scale}, realism-clip={a.realism_clip}σ "
               f"(goal: less attractive but still a real-looking face)")
-        if getattr(a, "use_tiers", False):
+        if getattr(a, "use_tiers", False) and D.STRENGTH_MODE == "continuous":
+            print(f"strength: continuous scale U[{D.STRENGTH_RANGE[0]:.2f},{D.STRENGTH_RANGE[1]:.2f}]"
+                  f"^{D.STRENGTH_POWER:g} (STRENGTH_MODE in fdlib/distortions.py; "
+                  f"identity pairs stay --id-fraction={getattr(a, 'id_fraction', 0.05)})")
+            if getattr(a, "tier_probs", None) is not None and (a.tier_probs != D.parse_tier_probs(None)
+                                                                  or a.tier_scales != D.parse_tier_scales(None)):
+                print("  note: --tier-probs/--tier-scales apply only with STRENGTH_MODE='tiers'")
+        elif getattr(a, "use_tiers", False):
             print("severity tiers:", D.format_tier_settings(a.tier_probs, a.tier_scales),
-                  f"  (strong ≈ update7; identity pairs stay --id-fraction={getattr(a, 'id_fraction', 0.05)})")
+                  f"  (strong ≈ full field; identity pairs stay --id-fraction={getattr(a, 'id_fraction', 0.05)})")
         else:
-            print("severity tiers: off (every distort sample uses the full update7 field)")
+            print("severity tiers: off (every distort sample uses the full field)")
+        if getattr(a, "use_sparse", False) and D.SPARSE_FRAC > 0:
+            print(f"sparse samples: {D.SPARSE_FRAC:.0%} of distort samples turn on only "
+                  f"{D.SPARSE_N[0]}-{D.SPARSE_N[1]} axes (SPARSE_FRAC / SPARSE_N in fdlib/distortions.py)")
     clip_prior = D.load_real_prior(gender=gender_for_prior)
     if clip_prior and clip_prior.get("_path"):
         print(f"realism-clip stats: {clip_prior['_path']} (ordinary stds; signs not applied)")
     elif clip_prior:
         print("realism-clip stats: bundled portrait prior (raw stds, no inflate)")
     cfg = dict(vars(a), out=a.output, spec=spec, grid=a.size // 2, peak_active=peak,
-               attr_file=attr_used, force_sign=force_sign, clip_prior=clip_prior,
-               use_direction_prior=bool(getattr(a, "use_direction_prior", False)),
+               attr_file=attr_used, clip_prior=clip_prior,
                sample_all=bool(a.sample_all), sigma_scale=float(a.sigma_scale),
                use_tiers=bool(getattr(a, "use_tiers", False)),
+               use_sparse=bool(getattr(a, "use_sparse", False)),
                tier_probs=getattr(a, "tier_probs", None),
                tier_scales=getattr(a, "tier_scales", None))
     cfg["spec"] = spec

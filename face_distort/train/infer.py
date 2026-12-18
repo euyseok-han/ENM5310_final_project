@@ -96,7 +96,7 @@ def adapted_strength(lm, base_strength, max_boost=0.6,
         except Exception:
             yd = None
     if yd is None and lm is not None:
-        # last resort: legacy yaw_ratio (~33° per unit; same calibration as measure_yaw)
+        # last resort: 2D yaw_ratio (~33° per unit; same calibration as measure_yaw)
         try:
             from fdlib.landmarks import yaw_ratio
             yd = float(yaw_ratio(np.asarray(lm))) * 33.0
@@ -275,10 +275,11 @@ def main():
     ap.add_argument("--out-dir", default="infer_out")
     ap.add_argument("--strength", type=float, default=1.0, help="flow scale, typically 0..2")
     ap.add_argument("--no-refine", action="store_true", help="geometry only: skip the residual refine head")
-    ap.add_argument("--no-paste", action="store_true", help="don't paste back into the original frame")
-    ap.add_argument("--full-res", action="store_true",
-                    help="also write <stem>_fullres.png: the flow is mapped into the ORIGINAL photo and the "
-                         "photo is remapped ONCE at full resolution (sharp; no 256px upscale, no refine head)")
+    ap.add_argument("--debug-images", action="store_true",
+                    help="also write the aligned-crop / paste-back images (before_after, aligned_out, pasted, "
+                         "full_before_after). Default: only <stem>_fullres.png and <stem>_before_after_fullres.png")
+    ap.add_argument("--full-res", action="store_true", help="(no-op, kept for old commands) full-res is always written")
+    ap.add_argument("--no-paste", action="store_true", help="(no-op, kept for old commands)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--max-yaw", type=float, default=1.0, help="lenient by default so casual photos aren't refused")
     ap.add_argument("--size", type=int, default=None, help="override the checkpoint's crop size (not recommended)")
@@ -362,40 +363,38 @@ def main():
             mix = w[..., None].astype(np.float32)
             pred_bgr = np.clip(re_bgr.astype(np.float32) * (1.0 - mix) + pred_bgr.astype(np.float32) * mix,
                                0, 255).astype(np.uint8)
-        # side-by-side of aligned crops: show the real in-frame region, grey out padding
-        # (never the mirrored/replicated fill, which used to look like a second face)
-        before_vis = grey_invalid(crop, valid) if valid is not None else crop
-        after_vis = grey_invalid(pred_bgr, valid) if valid is not None else pred_bgr
-        pair = np.hstack([before_vis, after_vis])
-        cap = np.zeros((28, pair.shape[1], 3), np.uint8)
-        if args.adapt and adapt_info:
-            yd = adapt_info.get("yaw_deg")
-            yd_s = f"{yd:.0f}" if yd is not None else "?"
-            tag = (f"strength={strength:.2f} adapt={adapt_score:.2f} "
-                   f"cap={adapt_info['cap']:.2f} yaw={yd_s} pad={adapt_info['pad']:.2f}")
-        else:
-            tag = f"strength={strength:g}"
-        cv2.putText(cap, f"before                    after  ({tag})",
-                    (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
-        vis = np.vstack([cap, pair])
         stem = p.stem
-        imwrite(out_dir / f"{stem}_before_after.png", vis)
-        imwrite(out_dir / f"{stem}_aligned_out.png", pred_bgr)
-        if not args.no_paste:
+        # default output: the flow mapped into the ORIGINAL photo (no resampling of the crop)
+        flow_fr = out["flow"][0]
+        if valid is not None and float(valid.mean()) < 0.999:
+            wv = torch.from_numpy(flow_validity_weight(valid, size=size)).to(flow_fr.device, torch.float32)
+            flow_fr = flow_fr.float() * wv.view(1, *wv.shape)
+        alpha_fr = fullres_alpha(al.get("lm"), size, valid=valid)
+        fr = fullres_warp(bgr, flow_fr.float().cpu().numpy(), al["M"], alpha_fr)
+        imwrite(out_dir / f"{stem}_fullres.png", fr)
+        full_fr = np.hstack([bgr, fr]) if bgr.shape[0] == fr.shape[0] else fr
+        imwrite(out_dir / f"{stem}_before_after_fullres.png", full_fr)
+        if args.debug_images:
+            # aligned-crop side-by-side: grey out padding (never the mirrored fill)
+            before_vis = grey_invalid(crop, valid) if valid is not None else crop
+            after_vis = grey_invalid(pred_bgr, valid) if valid is not None else pred_bgr
+            pair = np.hstack([before_vis, after_vis])
+            cap = np.zeros((28, pair.shape[1], 3), np.uint8)
+            if args.adapt and adapt_info:
+                yd = adapt_info.get("yaw_deg")
+                yd_s = f"{yd:.0f}" if yd is not None else "?"
+                tag = (f"strength={strength:.2f} adapt={adapt_score:.2f} "
+                       f"cap={adapt_info['cap']:.2f} yaw={yd_s} pad={adapt_info['pad']:.2f}")
+            else:
+                tag = f"strength={strength:g}"
+            cv2.putText(cap, f"before                    after  ({tag})",
+                        (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+            imwrite(out_dir / f"{stem}_before_after.png", np.vstack([cap, pair]))
+            imwrite(out_dir / f"{stem}_aligned_out.png", pred_bgr)
             pasted = paste_back(pred_bgr, bgr, al["M"], valid=valid, lm=al.get("lm"))
             full = np.hstack([bgr, pasted]) if bgr.shape[0] == pasted.shape[0] else pasted
             imwrite(out_dir / f"{stem}_pasted.png", pasted)
             imwrite(out_dir / f"{stem}_full_before_after.png", full)
-        if args.full_res:
-            flow_fr = out["flow"][0]
-            if valid is not None and float(valid.mean()) < 0.999:
-                wv = torch.from_numpy(flow_validity_weight(valid, size=size)).to(flow_fr.device, torch.float32)
-                flow_fr = flow_fr.float() * wv.view(1, *wv.shape)
-            alpha_fr = fullres_alpha(al.get("lm"), size, valid=valid)
-            fr = fullres_warp(bgr, flow_fr.float().cpu().numpy(), al["M"], alpha_fr)
-            imwrite(out_dir / f"{stem}_fullres.png", fr)
-            full_fr = np.hstack([bgr, fr]) if bgr.shape[0] == fr.shape[0] else fr
-            imwrite(out_dir / f"{stem}_full_before_after_fullres.png", full_fr)
         if args.adapt:
             yd = adapt_info.get("yaw_deg")
             yd_s = f"{yd:.1f}" if yd is not None else "?"

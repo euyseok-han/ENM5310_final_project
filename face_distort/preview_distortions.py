@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview update12 axes (forehead, width+feature follow, morph, flat jaw).
+"""Preview distortion axes: single axes / groups, every axis at its dataset max, or random dataset samples.
 
 --force-max sets each forced axis to its true dataset maximum (same formula as
 sample_params: natural severity high end, strength_clip 2.0, heavy tail, ramps,
@@ -7,32 +7,32 @@ WIDTH_AMT_MAX / FLAT_JAW_AMT_MAX). Without --force-max, --isolate uses a mid-ran
 amount (sigma * 0.30 * 1.15 * --force-strength) that is below the dataset max.
 --force-strength 1.9 is a visual reference, not the sampler max.
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_width_max --force-axis width --isolate --width-sign both --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\width_max --force-axis width --isolate --width-sign both --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_forehead --force-axis forehead --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\forehead --force-axis forehead --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_features --force-axis features --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\features --force-axis features --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_flat_jawline --force-axis flat_jawline --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\flat_jawline --force-axis flat_jawline --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_morph --force-axis morph --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\morph --force-axis morph --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_chin --force-axis chin --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\chin --force-axis chin --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_nose --force-axis nose --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\nose --force-axis nose --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_eyes --force-axis eyes --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\eyes --force-axis eyes --isolate --force-max --limit 12 --gender female
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v83_mouth --force-axis mouth --isolate --force-max --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\mouth --force-axis mouth --isolate --force-max --limit 12 --gender female
 
-  # v8.4: random dataset samples (natural: each axis on with its own p, realism clip 2.75, severity tier)
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_8k --out preview_v84_natural --with-natural --limit 16 --gender female --seed 1
+  # random dataset samples (natural: dense or sparse (SPARSE_FRAC) samples, realism clip 2.75, strength scale)
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_8k --out preview\\natural --with-natural --limit 16 --gender female --seed 1
 
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_female_yaw --out preview_v83_yaw_nat --with-natural --realism-clip 2.75 --pose3d --min-yaw-deg 20 --max-yaw-deg 45 --max-pad 0.35 --limit 12 --gender female
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_female_yaw --out preview\\yaw_nat --with-natural --realism-clip 2.75 --pose3d --min-yaw-deg 20 --max-yaw-deg 45 --max-pad 0.35 --limit 12 --gender female
 
-  # v8.4m3b: every axis at its dataset max at once, ugly side / reverse side
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_male_all --out preview\\all_max_default --all-axes --direction default --limit 12 --gender male
-  python face_distort\\preview_u12.py --input dataset\\gt_faces\\celeb_male_all --out preview\\all_max_reverse --all-axes --direction reverse --limit 12 --gender male
+  # every axis at its dataset max at once, ugly side / reverse side
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_male_all --out preview\\all_max_default --all-axes --direction default --limit 12 --gender male
+  python face_distort\\preview_distortions.py --input dataset\\gt_faces\\celeb_male_all --out preview\\all_max_reverse --all-axes --direction reverse --limit 12 --gender male
 
 Columns: GT | distorted | overlay (green = GT, red = warped).
 --force-axis may be repeated or comma-separated. Aliases:
@@ -69,7 +69,7 @@ ALIASES = {
              "eye_vertical", "eye_asym_shift", "eye_asym_scale", "eye_asym_opening"],
     "eye": ["eye_width", "eye_opening", "eye_tilt", "eye_tilt_asym", "eye_distance",
             "eye_vertical", "eye_asym_shift", "eye_asym_scale", "eye_asym_opening"],
-    # v8.4m3 male-only axes (Sky t236u)
+    # male-only axes
     "male_new": ["jaw_rounding", "hairline_recede", "jowl_sag"],
     "round_jaw": ["jaw_rounding"],
     "hairline": ["hairline_recede"],
@@ -168,16 +168,15 @@ def force_params(spec, axes, isolate, rng, gender, sigma_scale, severity, streng
     sev = 1.0 if isolate else D.parse_severity(severity)(rng)
     fw_lo, fw_hi = D.face_width_sample_limits(spec, sigma_scale=sigma_scale)
 
-    fs = dict(D.UPDATE3_LOCKS)
     def _assign_axis(P, k):
         if force_max:
-            P[k] = D.axis_force_max_amt(k, spec, sigma_scale=sigma_scale, sign=width_sign, force_sign=fs)
+            P[k] = D.axis_force_max_amt(k, spec, sigma_scale=sigma_scale, sign=width_sign)
         else:
             P[k] = _signed_mid_amt(spec, k, sigma_scale, sev, strength)
 
     if isolate:
         P = {k: 0.0 for k in spec}
-        # v8.3b: random left/right per image (dataset does the same in sample_params)
+        # random left/right per image (dataset does the same in sample_params)
         for sk in ("eye_asym_side", "eye_tilt_side", "face_asym_side", "nose_deviate_side",
                    "nose_ala_side", "brow_asym_side", "mouth_asym_side", "chin_shift_side"):
             P[sk] = "right" if rng.random() < 0.5 else "left"
@@ -187,7 +186,7 @@ def force_params(spec, axes, isolate, rng, gender, sigma_scale, severity, streng
         P["sample_all"] = False
         P["morph_scale"] = 0.0 if "region_morph" not in axes else float(morph_scale)
         fh_prof = (spec.get("forehead_height") or {}).get("profile")
-        if fh_prof:   # v8.4m3 male: same flag sample_params sets
+        if fh_prof:   # same flag sample_params sets
             P["forehead_profile"] = str(fh_prof)
         for k in axes:
             if k == "region_morph":
@@ -203,7 +202,7 @@ def force_params(spec, axes, isolate, rng, gender, sigma_scale, severity, streng
                 P["face_width"] = -abs(float(P.get("face_width") or 0.0))
             else:
                 P["face_width"] = abs(float(P.get("face_width") or 0.0))
-            if width_asym:   # v8: tier name "mild" | "strong" | "extreme"
+            if width_asym:   # tier name "mild" | "strong" | "extreme"
                 lo, hi = D.WIDTH_ASYM_WEAK_MUL[width_asym]
                 weak = 0.5 * (lo + hi)
                 P["width_asym_tier"] = width_asym
@@ -234,7 +233,6 @@ def force_params(spec, axes, isolate, rng, gender, sigma_scale, severity, streng
     P = D.sample_params(
         rng, spec, sev, 1.0, gender=gender or "",
         sample_all=True, sigma_scale=float(sigma_scale), strength_clip=2.0,
-        reverse_frac=0.0, force_sign=dict(D.UPDATE3_LOCKS),
         morph_scale=float(morph_scale),
     )
     for k in axes:
@@ -265,7 +263,7 @@ def force_params(spec, axes, isolate, rng, gender, sigma_scale, severity, streng
     return P
 
 
-# ------------------------------------------------------------------ v8.4m3b: --all-axes / --direction
+# ------------------------------------------------------------------ --all-axes / --direction
 # Every side key sample_params randomizes (the --isolate path keeps its older, shorter list).
 ALL_SIDE_KEYS = ("eye_asym_side", "eye_tilt_side", "face_asym_side", "nose_deviate_side",
                  "nose_ala_side", "brow_asym_side", "mouth_asym_side", "chin_shift_side",
@@ -275,19 +273,9 @@ ALL_SIDE_KEYS = ("eye_asym_side", "eye_tilt_side", "face_asym_side", "nose_devia
 NO_REVERSE_NOTE = "no reverse side in the dataset (0)"
 
 
-def build_preview_spec(gender, severity="natural", flatjaw_prob=0.28, flatjaw_strength=1.0,
-                       forehead_scale=1.0, width_scale=1.0):
-    """The spec main() uses (same order of overrides as before; also used by the tests)."""
-    spec = D.spec_for_preset(severity, D.DEFAULT_SPEC)
-    if gender in ("male", "female"):
-        spec = D.spec_for_gender(gender, spec)
-    spec = D.apply_flatjaw_overrides(spec, prob=flatjaw_prob, strength=flatjaw_strength)
-    spec = D.apply_wh_overrides(spec, forehead_scale=forehead_scale, width_scale=width_scale)
-    if gender == "male":
-        # v8.4m3: same as fdlib/pipeline.py, which applies spec_for_gender again per job
-        # (male flat_jawline p0.15 is not overridden by the --flatjaw-prob default 0.28)
-        spec = D.spec_for_gender("male", spec)
-    return spec
+def build_preview_spec(gender):
+    """The spec main() uses: the dataset spec of that gender (also used by the tests)."""
+    return D.spec_for_gender(gender if gender in ("male", "female") else "all")
 
 
 def all_axes_list(spec, morph_scale=1.0, exclude=()):
@@ -300,29 +288,24 @@ def all_axes_list(spec, morph_scale=1.0, exclude=()):
     return axes
 
 
-def axis_effective_mode(spec, key, force_sign=None):
-    """Mode sample_params really uses: UPDATE3_LOCKS override the spec mode, except lock_exempt keys."""
-    s = spec.get(key) or {}
-    fs = dict(D.UPDATE3_LOCKS) if force_sign is None else force_sign
-    mode = s.get("mode", "signed")
-    if key in fs and not s.get("lock_exempt"):
-        mode = fs[key]
-    return mode
+def axis_effective_mode(spec, key):
+    """Mode sample_params uses for this axis."""
+    return (spec.get(key) or {}).get("mode", "signed")
 
 
 def direction_amt(spec, key, direction, sigma_scale=0.30):
     """Dataset max of `key` on one side.
 
     default: the ugly / primary side. pos, bias_pos, bimodal, signed -> hi; neg -> lo;
-             face_width -> widen max (fw_hi). Male lock_exempt eyes (mode neg) -> SHRINK (lo).
+             face_width -> widen max (fw_hi). Eyes (mode neg) -> SHRINK (lo).
     reverse: the other endpoint axis_sample_max reports (reverse_frac x reverse_scale side, the
              narrow side of bias_pos, the other side of signed / bimodal). 0 when the dataset
-             has no reverse side (one-sided axes, locked axes, flat_jawline / nose_deviate /
+             has no reverse side (one-sided axes without reverse_frac, flat_jawline / nose_deviate /
              jaw_rounding).
     """
     if direction not in ("default", "reverse"):
         raise ValueError(f"direction must be default|reverse, got {direction!r}")
-    lo, hi = D.axis_sample_max(key, spec, sigma_scale=sigma_scale, force_sign=dict(D.UPDATE3_LOCKS))
+    lo, hi = D.axis_sample_max(key, spec, sigma_scale=sigma_scale)
     mode = axis_effective_mode(spec, key)
     ugly, other = (lo, hi) if mode == "neg" else (hi, lo)
     return float(ugly if direction == "default" else other)
@@ -355,11 +338,9 @@ def direction_params(spec, axes, direction, rng, gender, sigma_scale=0.30, morph
     P["severity"] = 1.0
     P["gender"] = gender or ""
     P["sample_all"] = False
-    # u14: lock_exempt keys (male eyes, female nostril_width) are not locked, as in sample_params
-    P["force_sign"] = {k: v for k, v in D.UPDATE3_LOCKS.items() if not (spec.get(k) or {}).get("lock_exempt")}
     P["force_ala_widen"] = axis_effective_mode(spec, "nostril_width") == "pos"
     fh_prof = (spec.get("forehead_height") or {}).get("profile")
-    if fh_prof:   # v8.4m3 male: same flag sample_params sets
+    if fh_prof:   # same flag sample_params sets
         P["forehead_profile"] = str(fh_prof)
     info = {"direction": direction}
     active = []
@@ -372,7 +353,7 @@ def direction_params(spec, axes, direction, rng, gender, sigma_scale=0.30, morph
         if P[k] != 0.0:
             active.append(k)
     requested = {k: P[k] for k in axes if k != "region_morph"}
-    if float(P.get("nostril_width") or 0) < 0:   # u14 female reversed alae: no abs() / widen guard
+    if float(P.get("nostril_width") or 0) < 0:   # reversed alae: no abs() / widen guard
         P["force_ala_widen"] = False
         P.setdefault("reversed", []).append("nostril_width")
     # --- same interaction rules as sample_params (order kept) ---
@@ -426,7 +407,7 @@ def print_direction_table(spec, axes, direction, sigma_scale, morph_scale, P_exa
             print(f"  region_morph  z=clip on all {len(md)} traits ({'ugly' if direction == 'default' else 'flipped'} signs): "
                   + ", ".join(f"{t}={v:+.4f}" for t, v in md.items()))
             continue
-        lo, hi = D.axis_sample_max(k, spec, sigma_scale=sigma_scale, force_sign=dict(D.UPDATE3_LOCKS))
+        lo, hi = D.axis_sample_max(k, spec, sigma_scale=sigma_scale)
         req = direction_amt(spec, k, direction, sigma_scale)
         used = float(P_example.get(k) or 0.0)
         note = []
@@ -496,10 +477,10 @@ def main():
     ap.add_argument("--force-strength", type=float, default=1.0,
                     help="multiplier on the isolated / forced mid-range amount "
                          "(amt = sigma * sigma_scale * 1.15 * strength, no tail/ramps). "
-                         "Does not reach the dataset maximum. v8.2/v8.3 width cap is "
+                         "Does not reach the dataset maximum. The width cap is "
                          "~1.15x --force-strength 1.9. Use --force-max for the real max.")
     ap.add_argument("--force-max", action="store_true",
-                    help="v8.3: set each forced axis to the exact largest value sample_params "
+                    help="set each forced axis to the exact largest value sample_params "
                          "can produce (natural severity high end, strength_clip 2.0, heavy "
                          "tail, ramps, WIDTH_AMT_MAX / FLAT_JAW_AMT_MAX). Overrides "
                          "--force-strength. flat_jawline shows 0.03618. Morph uses z=clip on "
@@ -510,7 +491,7 @@ def main():
     ap.add_argument("--force-width-asym", action="store_true",
                     help="force a visible left/right width imbalance on --force-axis width")
     ap.add_argument("--width-asym-tier", choices=["mild", "strong", "extreme"], default="strong",
-                    help="v8: which asym tier --force-width-asym uses")
+                    help="which asym tier --force-width-asym uses")
     ap.add_argument("--width-asym-side", choices=["left", "right", "both"], default="both")
     ap.add_argument("--isolate", action="store_true", default=True)
     ap.add_argument("--with-natural", dest="isolate", action="store_false")
@@ -520,19 +501,15 @@ def main():
                     help="default: 2.75 for random dataset samples (no --force-axis, like generate_dataset "
                          "--severity natural), 0 (off) for forced-axis previews")
     ap.add_argument("--tier", choices=["random", "almost", "slight", "strong"], default="random",
-                    help="random dataset samples: force one severity tier (strong = full-strength field, "
-                         "the worst case of the dataset). Default random = dataset tier mix.")
+                    help="random dataset samples: force one strength bucket (strong = near full-strength field, "
+                         "the worst case of the dataset). Default random = the dataset's strength distribution.")
     ap.add_argument("--no-tiers", action="store_true",
-                    help="random dataset samples: skip the almost/slight/strong severity tier (default: tiers on, as in the dataset)")
-    ap.add_argument("--forehead-scale", type=float, default=1.0)
-    ap.add_argument("--width-scale", type=float, default=1.0)
+                    help="random dataset samples: skip the strength scale (default: on, as in the dataset)")
     ap.add_argument("--morph-scale", type=float, default=1.0)
-    ap.add_argument("--flatjaw-prob", type=float, default=0.28)
-    ap.add_argument("--flatjaw-strength", type=float, default=1.0)
     ap.add_argument("--min-jac", type=float, default=0.5)
     ap.add_argument("--pose3d", action="store_true")
-    ap.add_argument("--far-side-mode", choices=["v84", "foreshorten"], default="foreshorten",
-                    help="with --pose3d (v8.4y): far-half warp, see generate_dataset.py")
+    ap.add_argument("--far-side-mode", choices=["uniform", "foreshorten"], default="foreshorten",
+                    help="with --pose3d: far-half warp, see generate_dataset.py")
     ap.add_argument("--no-far-damp", action="store_true", help="with --pose3d: disable far-side damping (ablation)")
     ap.add_argument("--min-yaw-deg", type=float, default=0.0)
     ap.add_argument("--max-yaw-deg", type=float, default=45.0)
@@ -540,10 +517,10 @@ def main():
     ap.add_argument("--model", default=None)
     ap.add_argument("--name", default="", help="output filename stem (default from axes)")
     ap.add_argument("--all-axes", action="store_true",
-                    help="v8.4m3b: force EVERY axis with p > 0 in the gender spec (+ region_morph) at once. "
+                    help="force EVERY axis with p > 0 in the gender spec (+ region_morph) at once. "
                          "Implies --force-max. Use with --direction.")
     ap.add_argument("--direction", choices=["default", "reverse"], default=None,
-                    help="v8.4m3b, with --force-max: per-axis side. default = ugly/primary side of every "
+                    help="with --force-max: per-axis side. default = ugly/primary side of every "
                          "axis (male eyes SHRINK); reverse = the other dataset endpoint (reverse_scale "
                          "side, narrow side of two-sided axes, other side of signed); axes with no "
                          "reverse side get 0. Not given = old --width-sign behaviour.")
@@ -570,8 +547,7 @@ def main():
 
     if args.realism_clip is None:
         args.realism_clip = 2.75 if (not axes and not args.all_axes and args.severity == "natural") else 0.0
-    spec = build_preview_spec(args.gender, args.severity, args.flatjaw_prob, args.flatjaw_strength,
-                              args.forehead_scale, args.width_scale)
+    spec = build_preview_spec(args.gender)
     if args.all_axes:
         axes = all_axes_list(spec, args.morph_scale, exclude=_resolve_axes(args.exclude_axis))
 
@@ -632,10 +608,9 @@ def main():
                     print(f"  region_morph  random occupancy=0.35  effective_scale={used_scale:.4f}  "
                           f"(not force-max; traits/signs vary per image)")
                 continue
-            lo, hi = D.axis_sample_max(k, spec, sigma_scale=args.sigma_scale, force_sign=dict(D.UPDATE3_LOCKS))
+            lo, hi = D.axis_sample_max(k, spec, sigma_scale=args.sigma_scale)
             if args.force_max:
-                used = D.axis_force_max_amt(k, spec, sigma_scale=args.sigma_scale, sign="+",
-                                            force_sign=dict(D.UPDATE3_LOCKS))
+                used = D.axis_force_max_amt(k, spec, sigma_scale=args.sigma_scale, sign="+")
                 # width sign is per-image when "both"; print both endpoints
                 if k == "face_width" and args.width_sign == "both":
                     print(f"  {k}  dataset (lo,hi)=({lo:.5f},{hi:.5f})  using=alternate {lo:.5f}/{hi:.5f}")
@@ -676,17 +651,22 @@ def main():
                              width_sign=wsign, width_asym=asym, width_asym_side=aside,
                              force_max=bool(args.force_max))
         else:
-            # random dataset sample: same call as fdlib/pipeline.py (v8.4: each axis is on with its own p)
+            # random dataset sample: same call as fdlib/pipeline.py (each axis is on with its own p)
             sev = D.parse_severity(args.severity)(rng)
             P = D.sample_params(rng, spec, sev, 1.0,
                                 gender=args.gender if args.gender != "all" else "",
                                 sample_all=True, sigma_scale=args.sigma_scale,
-                                force_sign=dict(D.UPDATE3_LOCKS),
-                                morph_scale=args.morph_scale)
+                                morph_scale=args.morph_scale,
+                                sparse_frac=D.SPARSE_FRAC if args.severity == "natural" else 0.0)
             tname, tscale = "-", 1.0
             if args.severity == "natural" and not args.no_tiers:
-                probs = None if args.tier == "random" else [1.0 if t == args.tier else 0.0 for t in D.TIER_NAMES]
-                tname, tscale = D.sample_severity_tier(rng, probs)
+                if D.STRENGTH_MODE == "continuous":
+                    tname, tscale = D.sample_strength_scale(
+                        rng, asym=P.get("width_asym_tier", "none") != "none",
+                        bucket=None if args.tier == "random" else args.tier)
+                else:
+                    probs = None if args.tier == "random" else [1.0 if t == args.tier else 0.0 for t in D.TIER_NAMES]
+                    tname, tscale = D.sample_severity_tier(rng, probs)
             P["severity_tier"], P["tier_scale"] = tname, round(float(tscale), 4)
         d, rscale, fscale, jmin = build_d(al, P, cfg, args.pose3d,
                                           tier_scale=float(P.get("tier_scale", 1.0)) if not axes else 1.0)
@@ -699,9 +679,10 @@ def main():
                    f"J={jmin:.2f} yaw={yaw:.0f}")
         elif axes:
             tag = _tag(P, axes, jmin, yaw)
-        else:   # random dataset sample: tier + how many axes are on + the v8.4-tuned ones
+        else:   # random dataset sample: tier + how many axes are on + a few key axes
             act = [k for k in (P.get("active") or []) if k != "region_morph"]
-            tag = (f"{P.get('severity_tier')} n={len(act)} nW={float(P.get('nostril_width') or 0):.2f} "
+            tag = (f"{P.get('severity_tier')}{' x%.2f' % float(P.get('tier_scale') or 1) if P.get('tier_scale') else ''}"
+                   f"{' sparse' if P.get('sparse') else ''} n={len(act)} nW={float(P.get('nostril_width') or 0):.2f} "
                    f"dev={float(P.get('nose_deviate') or 0):.2f} mid={float(P.get('midface_length') or 0):.2f} "
                    f"chin={float(P.get('chin_length') or 0):.2f} fw={float(P.get('face_width') or 0):.2f}")
         name = Path(path).stem[:28]

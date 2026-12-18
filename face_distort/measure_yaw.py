@@ -1,4 +1,4 @@
-"""Measure head yaw (degrees) over a folder of photos, for dataset planning (update10).
+"""Measure head yaw (degrees) over a folder of photos, for dataset planning.
 
     python measure_yaw.py --src <folder> --out yaw_report [--limit N] [--min-face 0]
 
@@ -8,7 +8,7 @@ Writes <out>/yaw.csv (one row per image) and <out>/summary.json:
     'no face at all' is separated from 'face present but MediaPipe missed it')
   * landmark stability per bin: mirror-consistency error (detect on the image and on its
     horizontal flip; mean landmark disagreement / inter-ocular distance)
-  * a fit of the legacy yaw_ratio (used by --max-yaw) to degrees
+  * a fit of the 2D yaw_ratio (used by --max-yaw) to degrees
 """
 import argparse, csv, json, os, sys
 import cv2

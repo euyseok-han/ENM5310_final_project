@@ -1,0 +1,73 @@
+eval_testset  split=test  rows=6249  identities=297  size=256  LPIPS=unavailable (ModuleNotFoundError)
+data: ['dataset\\dataset_female_3k_v3']
+ckpt u14: runs\flow_female_front_u14\best.pt   leak: not checked (training data path not found; pass --train-data)
+ckpt v2: runs\flow_female_v2\best.pt   leak: not checked (training data path not found; pass --train-data)
+ckpt v3: runs\flow_female_v3\best.pt   leak: 0 of 297 test identities are in v3's train split (clean)
+baseline 'identity' = output is the distorted input (flow 0). lower is better for epe/epe_move/nme/l1/lpips, higher for psnr/ssim. d = model - baseline. win = share of rows where the model beats the baseline (psnr).
+
+[all]  n=6249
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.557    1.293   0.0056   32.620   0.9168   0.0136      n/a                         
+u14@1                 0.457    0.973   0.0043   33.090   0.9373   0.0119      n/a   +0.470   -0.100   0.59
+v2@1                  0.480    1.116   0.0046   33.123   0.9300   0.0125      n/a   +0.503   -0.076   0.74
+v3@1                  0.479    1.079   0.0046   33.069   0.9311   0.0124      n/a   +0.449   -0.078   0.69
+
+[kind=distort]  n=1485
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              1.115    1.888   0.0112   28.134   0.8460   0.0229      n/a                         
+u14@1                 0.774    1.281   0.0071   29.815   0.8936   0.0173      n/a   +1.680   -0.342   0.76
+v2@1                  0.877    1.489   0.0082   29.394   0.8789   0.0190      n/a   +1.260   -0.239   0.87
+v3@1                  0.863    1.433   0.0081   29.475   0.8815   0.0187      n/a   +1.341   -0.252   0.83
+
+[kind=identity]  n=309
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.417   0.9897   0.0035      n/a                         
+u14@1                 0.143      n/a   0.0016   37.536   0.9829   0.0060      n/a   -1.881   +0.143   0.10
+v2@1                  0.031      n/a   0.0003   39.186   0.9885   0.0044      n/a   -0.231   +0.031   0.40
+v3@1                  0.064      n/a   0.0007   38.510   0.9847   0.0050      n/a   -0.907   +0.064   0.32
+
+[kind=path]  n=4455
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.409    1.051   0.0041   33.644   0.9354   0.0113      n/a                         
+u14@1                 0.373    0.848   0.0036   33.874   0.9488   0.0106      n/a   +0.230   -0.036   0.57
+v2@1                  0.379    0.965   0.0037   33.946   0.9429   0.0109      n/a   +0.302   -0.030   0.72
+v3@1                  0.379    0.935   0.0037   33.890   0.9440   0.0109      n/a   +0.245   -0.030   0.67
+
+[pose=frontal]  n=6249
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.557    1.293   0.0056   32.620   0.9168   0.0136      n/a                         
+u14@1                 0.457    0.973   0.0043   33.090   0.9373   0.0119      n/a   +0.470   -0.100   0.59
+v2@1                  0.480    1.116   0.0046   33.123   0.9300   0.0125      n/a   +0.503   -0.076   0.74
+v3@1                  0.479    1.079   0.0046   33.069   0.9311   0.0124      n/a   +0.449   -0.078   0.69
+
+[tier=almost]  n=1104
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.236    0.855   0.0024   36.262   0.9646   0.0076      n/a                         
+u14@1                 0.272    0.768   0.0027   35.497   0.9662   0.0084      n/a   -0.765   +0.036   0.38
+v2@1                  0.236    0.826   0.0023   36.292   0.9665   0.0079      n/a   +0.030   -0.000   0.60
+v3@1                  0.244    0.784   0.0025   36.000   0.9657   0.0081      n/a   -0.262   +0.008   0.55
+
+[tier=identity]  n=309
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.000      n/a   0.0000   39.417   0.9897   0.0035      n/a                         
+u14@1                 0.143      n/a   0.0016   37.536   0.9829   0.0060      n/a   -1.881   +0.143   0.10
+v2@1                  0.031      n/a   0.0003   39.186   0.9885   0.0044      n/a   -0.231   +0.031   0.40
+v3@1                  0.064      n/a   0.0007   38.510   0.9847   0.0050      n/a   -0.907   +0.064   0.32
+
+[tier=slight]  n=3244
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.569    1.241   0.0057   32.071   0.9133   0.0141      n/a                         
+u14@1                 0.463    0.940   0.0044   32.841   0.9359   0.0121      n/a   +0.769   -0.106   0.64
+v2@1                  0.492    1.077   0.0047   32.686   0.9273   0.0128      n/a   +0.615   -0.077   0.78
+v3@1                  0.485    1.040   0.0047   32.722   0.9295   0.0126      n/a   +0.651   -0.084   0.73
+
+[tier=strong]  n=1592
+model                   epe epe_move      nme     psnr     ssim       l1    lpips   d_psnr    d_epe    win
+identity              0.862    1.594   0.0087   29.894   0.8766   0.0189      n/a                         
+u14@1                 0.634    1.131   0.0059   31.068   0.9115   0.0152      n/a   +1.174   -0.228   0.72
+v2@1                  0.713    1.326   0.0067   30.640   0.8987   0.0165      n/a   +0.746   -0.150   0.82
+v3@1                  0.710    1.291   0.0068   30.687   0.9000   0.0164      n/a   +0.792   -0.153   0.78
+
+best strength for u14 on this test set: 1 (by epe). Note: the test set has the training distortion distribution; real photos often need more.
+best strength for v2 on this test set: 1 (by epe). Note: the test set has the training distortion distribution; real photos often need more.
+best strength for v3 on this test set: 1 (by epe). Note: the test set has the training distortion distribution; real photos often need more.

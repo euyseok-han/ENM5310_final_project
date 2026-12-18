@@ -144,7 +144,7 @@ def yaw_ratio(lm):
 def alignment_matrix(lm, out_px, eye_dist=0.25, eye_y=0.40, yaw_deg=0.0):
     """Similarity transform (2x3, src->crop) putting the iris centres on a horizontal line,
     inter-iris distance = eye_dist*out_px, eye midpoint at (0.5, eye_y)*out_px.
-    yaw_deg (update10): the projected inter-iris distance shrinks ~cos(yaw); divide it out so
+    yaw_deg: the projected inter-iris distance shrinks ~cos(yaw); divide it out so
     a turned head gets the same physical scale as a frontal one (no-op at yaw 0)."""
     p_r, p_l = lm[IDX["R_IRIS"], :2].astype(np.float64), lm[IDX["L_IRIS"], :2].astype(np.float64)
     v = p_l - p_r

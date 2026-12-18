@@ -83,9 +83,9 @@ def main():
                     help="max images kept per identity (default 1). "
                          "If unique IDs cannot fill --n 8000, use 2 (more photos of the same person).")
     ap.add_argument("--max-yaw", type=float, default=0.15,
-                    help="legacy yaw ratio (0.15 ~ 6 deg, 0.30 ~ 11 deg). Ignored if --yaw-deg is given.")
+                    help="2D yaw ratio (0.15 ~ 6 deg, 0.30 ~ 11 deg). Ignored if --yaw-deg is given.")
     ap.add_argument("--yaw-deg", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
-                    help="update10: keep |yaw| in [MIN, MAX] degrees (3D symmetry-plane estimate), "
+                    help="keep |yaw| in [MIN, MAX] degrees (3D symmetry-plane estimate), "
                          "e.g. --yaw-deg 10 45 for a turned-head subset. Also writes yaw_map.txt.")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--copy", action="store_true", help="copy instead of symlink")
@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--no-eyeglasses", action="store_true")
     ap.add_argument("--no-hat", action="store_true")
     ap.add_argument("--count-only", action="store_true",
-                    help="v8.4m: print how many images / identities pass the attribute filter and exit "
+                    help="print how many images / identities pass the attribute filter and exit "
                          "(no face detection; run before a long male selection)")
     a = ap.parse_args()
 
